@@ -17,6 +17,13 @@ Local Route import, compressed RLOG reading, schema-backed message extraction, t
 
 The evidence does **not** validate a general product parser for arbitrary forks, full DBC behavior, camera decode, video-to-log synchronization, VideoToolbox hardware use, app packaging, runtime memory under GUI playback, or shipping Python dependencies. The earlier M0 recommendation that effectively made C++ Cap’n Proto a settled dependency is withdrawn. Existing `pycapnp`, `zstandard`, NumPy and SciPy results are a strong reference implementation and golden-output source, not yet a product-runtime decision.
 
+## Current local app and media checks (2026-12-08)
+
+- The packaged arm64 worker decoded one real external-SSD `.rlog.zst` directly: 111,434 events, 111,434 `Event.logMonoTime` timestamps, and 52 service categories. The source remained read-only.
+- The native AVFoundation reader reported the real `qcamera.ts` as playable with one video track and decoded 60 frames to pixel buffers. This confirms the container and hardware/framework decode path, but does not verify the SwiftUI `VideoPlayer` controls or synchronization with RLOG.
+- The app catalog displays the SSD data as two recognized Routes and their Segment/file inventories. Raw `fcamera.hevc`, `ecamera.hevc`, and `dcamera.hevc` elementary streams are still not decoded by the app.
+- The `.app` bundle passed strict code-signature verification and the drag-install DMG checksum verified. This is a local ad-hoc signature, not a notarized distribution build.
+
 ## Local evidence sources
 
 In the existing Codex analysis output: `outputs/REPORT.md`, `outputs/extract_rlog.py`, `outputs/extraction_manifest.json`, `work/extraction_notes.md`, `outputs/comprehensive_diagnostics/requirements.txt`, `outputs/comprehensive_diagnostics/code/can_inventory.py`, and `outputs/modeling.py`. These paths are relative to that local analysis work directory, not to this repository. The exact original archive remains in the user’s Downloads folder; do not add it, derived private data, or vehicle-identifying route identifiers to this repository.
