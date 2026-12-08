@@ -20,6 +20,8 @@ The bundle currently has no App Sandbox entitlement. This lets the MVP read user
 
 ## Current MVP scope
 
+On macOS 27.2.1, crash reports showed an abort in the SwiftUI AVKit overlay when opening a camera preview. The camera preview now embeds AppKit's AVPlayerView directly.
+
 The app opens the local catalog and imports folders or ZIP archives. It displays the discovered Route, Segment, file inventory, grouping confidence, and import warnings. For local folder assets only, it offers AVFoundation playback for `.ts`, `.mp4`, `.m4v`, or `.mov` files when macOS reports the asset as playable. An AVFoundation reader decoded 60 frames from a real external-SSD `qcamera.ts`; the SwiftUI VideoPlayer controls and Route synchronization have not yet been verified. ZIP members and raw `.hevc` streams are not played.
 
 The app does not yet provide a generic schema field browser, decode CAN/DBC signals, synchronize video with telemetry, reconstruct stock openpilot panels, provide the free layout editor, or export a composed video. The parser uses the pinned official commaai schemas as a compatibility baseline; route counts and timestamps are not proof of universal fork-schema compatibility. Camera synchronization and ALT USB/network acquisition remain unverified.

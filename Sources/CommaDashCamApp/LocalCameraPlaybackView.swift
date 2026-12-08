@@ -1,3 +1,4 @@
+import AppKit
 import AVKit
 import CommaDashCamCore
 import SwiftUI
@@ -38,7 +39,7 @@ struct LocalCameraPlaybackView: View {
           description: Text("This elementary stream needs a Route-aware VideoToolbox decoder. No raw HEVC decoder is included in this MVP slice.")
         )
       } else if let player = playback.player {
-        VideoPlayer(player: player)
+        LocalAVPlayerView(player: player)
           .frame(minWidth: 640, minHeight: 360)
         Text("Route/log synchronization: unavailable · source timestamps are not mapped")
           .font(.caption)
@@ -63,6 +64,31 @@ struct LocalCameraPlaybackView: View {
     .navigationTitle(file.filename)
     .task(id: fileURL) { await playback.prepare(fileURL: fileURL) }
     .onDisappear { playback.stop() }
+  }
+}
+
+/// AVKit's SwiftUI `VideoPlayer` has triggered a runtime metadata crash on
+/// affected macOS builds. Keep playback in the AppKit AVPlayerView instead.
+private struct LocalAVPlayerView: NSViewRepresentable {
+  let player: AVPlayer
+
+  func makeNSView(context: Context) -> AVPlayerView {
+    let view = AVPlayerView()
+    view.controlsStyle = .floating
+    view.videoGravity = .resizeAspect
+    view.player = player
+    return view
+  }
+
+  func updateNSView(_ view: AVPlayerView, context: Context) {
+    if view.player !== player {
+      view.player = player
+    }
+  }
+
+  static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+    view.player?.pause()
+    view.player = nil
   }
 }
 
