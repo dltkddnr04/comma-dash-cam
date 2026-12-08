@@ -1,61 +1,61 @@
-# 데이터 모델 및 Canonical Timeline 명세 (초안)
+# 데이터 모델 및 표준 타임라인(Canonical Timeline) 명세 (초안)
 
 ## 모델 계층
 
-- `Library`: 원본 root 위치/접근 방식(`managedCopy` 또는 `externalReference`), catalog DB 버전, 기본 cache 정책.
-- `Device`: immutable stable ID가 아니라 `(identity value, observed by, confidence, first/last seen)`을 기록한다. serial/dongle ID가 없으면 허위로 동일성을 단정하지 않는다. 모델/firmware/software fingerprint는 관측치다.
-- `Route`: device link(선택), route key, 시작/종료 추정, 확실도, segment sequence 및 source provenance.
-- `Segment`: route ordinal, candidate time interval, open/in-progress/complete/unknown 상태, 관측 파일 목록.
-- `SourceFile`: 역할 추정(camera/log/metadata/unknown), remote/local path, size, timestamps, codec/schema clues, checksum, transfer and verification state.
-- `RawEvent`: segment identity, message/service name, raw schema/data reference, source frame offset, all raw clocks/units/validity. Unknown fields survive through raw bytes and a registry-backed view.
-- `SignalSeries`: field path, dynamic value type, units if known, timestamp domain, sample rows/blocks, source message and schema ID. Boolean/enums/discrete state remain typed rather than coerced to floats.
-- `VideoFrameIndex`: stream, frame ID when present, decode PTS/DTS, acquisition/encode metadata when available, keyframe index, segment-relative offsets, evidence source/confidence.
-- `ClockMapping`: source clock domain -> route monotonic mapping, points/segments, model (offset/affine/piecewise), residual bounds and provenance.
-- `DerivedOperation`: parent identities, operator, exact parameters, time window, alignment/missing-data/duplicate policies, result unit, version/hash.
-- `LayoutDocument`: schema version, canvas size/aspect ratio, canonical normalized rect, z-order, opacity/background, source binding, panel type/configuration, provenance.
+- `Library`: 원본 루트 위치·접근 방식(`managedCopy` 또는 `externalReference`), 카탈로그 데이터베이스 버전, 기본 캐시 정책.
+- `Device`: 불변의 고정 ID가 아니라 (식별 값, 관측 주체, 신뢰도, 최초·최종 관측 시각)을 기록합니다. 일련번호·동글 ID가 없으면 동일성을 단정하지 않습니다. 모델·펌웨어·소프트웨어 지문은 관측치입니다.
+- `Route`: 기기 연결(선택), Route 키, 추정 시작·종료 시각, 확실도, Segment 순서 및 원본 출처.
+- `Segment`: Route 내 순번, 후보 시간 구간, 열림·진행 중·완료·미확인 상태(open/in-progress/complete/unknown), 관측 파일 목록.
+- `SourceFile`: 추정 역할(camera/log/metadata/unknown), 원격·로컬 경로, 크기, 타임스탬프, 코덱·스키마 단서, 체크섬, 전송 및 검증 상태.
+- `RawEvent`: Segment 식별자, 메시지·서비스명, 원본 스키마·데이터 참조, 소스 프레임 오프셋, 모든 원본 시계·단위·유효성. 알 수 없는 필드는 원시 바이트와 레지스트리 기반 뷰를 통해 보존합니다.
+- `SignalSeries`: 필드 경로, 동적 값 유형, 확인된 단위, 타임스탬프 도메인, 샘플 행·블록, 원본 메시지 및 스키마 ID. 불리언·열거형·이산 상태는 부동소수점으로 강제 변환하지 않고 유형을 유지합니다.
+- `VideoFrameIndex`: 스트림, 존재하는 경우 프레임 ID, 디코딩 PTS/DTS, 이용 가능한 취득·인코딩 메타데이터, 키프레임 인덱스, Segment 기준 오프셋, 근거 출처·신뢰도.
+- `ClockMapping`: 원본 시계 도메인에서 Route 단조 시계로의 매핑, 점·구간, 모델(오프셋/아핀/구간별), 잔차 한도 및 출처.
+- `DerivedOperation`: 부모 식별자, 연산자, 정확한 파라미터, 시간 창, 정렬·결측·중복 정책, 결과 단위, 버전·해시.
+- `LayoutDocument`: 스키마 버전, 캔버스 크기·화면비, 표준 정규화 사각형, Z 순서, 불투명도·배경, 소스 바인딩, 패널 유형·설정, 출처.
 
-SQLite catalog/indexes do not become authority for raw readings. Large event and signal blocks may be held in indexed on-disk sidecars or memory-mapped stores; a storage format decision requires sample routes and profiling before implementation. Data access is paginated/windowed.
+SQLite 카탈로그·인덱스는 원본 측정값의 권위 있는 출처가 되지 않습니다. 대용량 이벤트 및 신호 블록은 인덱싱된 디스크 보조 파일 또는 메모리 매핑 저장소에 보관할 수 있습니다. 저장 형식은 구현 전 샘플 Route와 프로파일링으로 결정합니다. 데이터 접근은 페이지 또는 시간 창 단위로 수행합니다.
 
-## Timestamp vocabulary
+## 타임스탬프 용어
 
-Each time value carries domain, value, unit, source, and uncertainty. Similar-looking clocks are not merged silently.
+각 시간 값은 도메인, 값, 단위, 출처 및 불확실성을 포함합니다. 유사해 보이는 시계를 암묵적으로 통합하지 않습니다.
 
-| Name | Meaning | Use |
+| 이름 | 의미 | 용도 |
 |---|---|---|
-| `logMonoTime` | cereal Event monotonic timestamp (nanosecond domain as emitted by schema) | primary log order/domain; preserve integer raw value |
-| `measurementTime` | physical sample/acquisition time, when schema provides it | sensor semantics; may differ from message send time |
-| `publishTime` | message publication/send time if explicitly available | event transport semantics |
-| `receiveTime` | subscriber/log receive time if explicitly available | logging/transport latency |
-| `cameraCaptureTime` | camera frame acquisition/exposure time if present | correlate visual event with sensors |
-| `encodeTime` / `PTS` / `DTS` | video encoder/container timing evidence | decode presentation and ordering; keep PTS vs DTS distinct |
-| `utcTime` | UTC/epoch time when a source provides a wall-clock mapping | user calendar and route date, never assume monotonic equals UTC |
-| `routeTime` | canonical route-relative coordinate `T` in nanoseconds | playback, graph axes, markers, export frame selection |
+| `logMonoTime` | cereal Event 단조 타임스탬프(스키마에서 출력한 나노초 도메인) | 기본 로그 순서·도메인, 원본 정수 값 보존 |
+| `measurementTime` | 스키마가 제공할 경우 물리적 샘플·취득 시각 | 센서 의미, 메시지 전송 시각과 다를 수 있음 |
+| `publishTime` | 명시적으로 제공되는 메시지 게시·전송 시각 | 이벤트 전송 의미 |
+| `receiveTime` | 명시적으로 제공되는 구독자·로그 수신 시각 | 로깅·전송 지연 |
+| `cameraCaptureTime` | 존재하는 경우 카메라 프레임 취득·노출 시각 | 영상 이벤트와 센서의 상관관계 |
+| `encodeTime` / `PTS` / `DTS` | 영상 인코더·컨테이너 시간 근거 | 디코딩 표시와 순서, PTS와 DTS 구분 |
+| `utcTime` | 출처가 실제 시계 매핑을 제공할 때 UTC·에포크 시각 | 사용자 달력 및 Route 날짜, 단조 시계를 UTC와 동일하게 가정하지 않음 |
+| `routeTime` | 나노초 단위 표준 Route 상대 좌표 `T` | 재생, 그래프 축, 마커 및 내보내기 프레임 선택 |
 
-The canonical coordinate `T` is a route-relative nanosecond coordinate derived from a selected monotonic anchor and explicit clock mappings. Keep raw clock values unchanged. If the anchor is absent or discontinuous, a segment-local time domain may be shown without falsely claiming continuity.
+표준 좌표 `T`는 선택한 단조 기준점과 명시적인 시계 매핑에서 파생한 Route 상대 나노초 좌표입니다. 원본 시계 값을 변경하지 않습니다. 기준점이 없거나 불연속이면 연속성을 허위로 주장하지 않고 Segment 로컬 시간 도메인을 표시할 수 있습니다.
 
-## Mapping and synchronization
+## 매핑 및 동기화
 
-1. Prefer an explicit frame ID or timestamp relation present in video/log metadata.
-2. Otherwise inspect original message schema and source code for camera state/encoder index and per-frame timestamps. Validate on a real route before implementing a mapping.
-3. Convert each evidence pair to a `ClockMapping` with source domain, target route domain, method, sample count, residual distribution, validity interval, and uncertainty bound.
-4. Use offset only if residuals support offset; use affine drift only if residuals support a stable rate correction; piecewise segments must expose boundaries.
-5. When no mapping evidence exists, display unsynchronized or uncertain. File start time and frame number alone are not a valid synchronization basis.
+1. 영상·로그 메타데이터에 존재하는 명시적인 프레임 ID 또는 타임스탬프 관계를 우선합니다.
+2. 그렇지 않으면 원본 메시지 스키마와 소스코드에서 카메라 상태·인코더 인덱스 및 프레임별 타임스탬프를 조사합니다. 실제 Route에서 검증한 뒤 매핑을 구현합니다.
+3. 각 근거 쌍을 원본 도메인, 대상 Route 도메인, 방법, 샘플 수, 잔차 분포, 유효 구간 및 불확실성 한도를 포함하는 `ClockMapping`으로 변환합니다.
+4. 잔차가 오프셋 모델을 뒷받침할 때만 오프셋을 사용하고 안정적인 속도 보정을 뒷받침할 때만 아핀 드리프트를 사용합니다. 구간별 모델은 경계를 공개해야 합니다.
+5. 매핑 근거가 없다면 동기화되지 않았거나 불확실하다고 표시합니다. 파일 시작 시각과 프레임 번호만으로는 유효한 동기화 근거가 되지 않습니다.
 
-No values or frames are fabricated for gaps. A held-last-value display is permitted only as a visual policy that is clearly marked and never enters source data or analysis. Actual analyses require explicit sample/window/alignment policy.
+공백을 채우기 위해 값이나 프레임을 만들어내지 않습니다. 마지막 값 유지 표시는 명확하게 표시되는 시각화 정책으로만 허용하며 원본 데이터나 분석에 포함하지 않습니다. 실제 분석은 명시적인 샘플·시간 창·정렬 정책을 요구합니다.
 
-## Sampling and segment boundaries
+## 샘플링 및 Segment 경계
 
-- Raw rows retain original order, timestamps, values, validity flag and source sequence/offset. Duplicate timestamps are retained; a query can return all rows.
-- Out-of-order rows are preserved and flagged. A derived time-aligned series must choose stable sort/duplicate reduction explicitly.
-- Non-uniform data stays event-based. Interpolation/resampling is a derived operation with named method, target frequency, max gap and edge policy.
-- Missing values remain missing. No implicit zero fill or extrapolation.
-- Route concatenation maps per-segment monotonic origins into route time only with verified boundary evidence; retain segment-local time and seam uncertainty.
-- Unsupported union values and schema fields remain inspectable as raw payload/unknown field references when safe decoding is unavailable.
+- 원본 행은 원래 순서, 타임스탬프, 값, 유효성 플래그, 원본 순번·오프셋을 보존합니다. 중복 타임스탬프도 보존하며 쿼리는 모든 행을 반환할 수 있습니다.
+- 순서가 뒤바뀐 행은 보존하고 표시합니다. 파생 시간 정렬 시계열은 안정 정렬 및 중복 축약 정책을 명시적으로 선택해야 합니다.
+- 불균일 데이터는 이벤트 기반으로 유지합니다. 보간·리샘플링은 명명된 방법, 목표 주파수, 최대 공백 및 가장자리 정책을 갖는 파생 연산입니다.
+- 누락된 값은 누락 상태로 유지합니다. 암묵적인 0 채우기나 외삽은 금지합니다.
+- Route 연결은 검증된 경계 근거가 있을 때만 Segment별 단조 시계 원점을 Route 시간으로 매핑합니다. Segment 로컬 시간과 경계 불확실성을 보존합니다.
+- 안전한 디코딩을 할 수 없다면 지원하지 않는 유니언 값 및 스키마 필드는 원시 페이로드·미확인 필드 참조로 검사할 수 있도록 보존합니다.
 
-## Display LOD versus analysis values
+## 표시 상세 수준(LOD)과 분석 값의 구분
 
-Graph rendering may query an extrema-preserving envelope (e.g. per-pixel min/max plus first/last) at current time range and pixel width. This is a visualization cache only. Cursor reads, statistics, FFT, PSD, correlation, integration, export annotations and CSV use raw or explicitly materialized derived samples, not the display envelope. Every cache key includes source version/hash and view parameters.
+그래프 렌더링은 현재 시간 범위와 픽셀 너비에 맞춰 극값을 보존하는 포락선(예: 픽셀별 최솟값·최댓값 및 처음·마지막 값)을 조회할 수 있습니다. 이는 시각화 캐시일 뿐입니다. 커서 조회, 통계, FFT, PSD, 상관관계, 적분, 내보내기 주석 및 CSV는 표시용 포락선이 아니라 원본 또는 명시적으로 구체화한 파생 샘플을 사용합니다. 모든 캐시 키에는 원본 버전·해시와 뷰 파라미터가 포함됩니다.
 
-## Initial candidate layout schema
+## 초기 레이아웃 스키마 후보
 
-`LayoutDocument` is a versioned, portable JSON document. Panel rectangle uses normalized `[0,1]` canvas units so desktop window size is irrelevant. Canvas has explicit pixel-independent width/height/aspect profile; pixel dimensions are chosen at export. Panel references use semantic source paths and do not embed driving data. Unknown future panel config fields should be preserved for forward compatibility where possible.
+`LayoutDocument`는 버전이 지정된 이식 가능한 JSON 문서입니다. 패널 사각형은 정규화된 `[0,1]` 캔버스 단위를 사용하므로 데스크톱 창 크기와 무관합니다. 캔버스는 명시적인 픽셀 독립 너비·높이·화면비 프로파일을 가지며 픽셀 크기는 내보낼 때 선택합니다. 패널 참조는 의미 기반 소스 경로를 사용하고 주행 데이터를 포함하지 않습니다. 향후 알 수 없는 패널 설정 필드는 가능한 경우 전방 호환성을 위해 보존해야 합니다.
