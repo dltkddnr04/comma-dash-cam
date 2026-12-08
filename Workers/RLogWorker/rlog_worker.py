@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import struct
 import sys
 import zipfile
@@ -42,11 +44,27 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="write camera EncodeIndex records as NDJSON to this path while preserving the summary on stdout",
     )
+    parser.add_argument(
+        "--gps-output",
+        type=Path,
+        help="write valid gpsLocation and gpsLocationExternal samples as NDJSON to this path",
+    )
+    parser.add_argument(
+        "--signal-path",
+        help="extract one schema-backed scalar path such as carState.vEgo (requires --signal-output)",
+    )
+    parser.add_argument(
+        "--signal-output",
+        type=Path,
+        help="write selected scalar samples as NDJSON to this path",
+    )
     args = parser.parse_args()
     if args.archive is not None and not args.member:
         parser.error("--member is required with --archive")
     if args.input is not None and args.member:
         parser.error("--member can only be used with --archive")
+    if bool(args.signal_path) != bool(args.signal_output):
+        parser.error("--signal-path and --signal-output must be used together")
     return args
 
 
@@ -156,6 +174,58 @@ CAMERA_INDEX_SERVICES = {
     "livestreamWideRoadEncodeIdx",
     "livestreamCabinEncodeIdx",
 }
+GPS_SERVICES = {"gpsLocation", "gpsLocationExternal"}
+MAX_GPS_OUTPUT_BYTES = 8 * 1024 * 1024
+MAX_SIGNAL_OUTPUT_BYTES = 8 * 1024 * 1024
+SIGNAL_COMPONENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def resolve_signal_path(event_schema, path: str):
+    """Validate a dotted Event service/field path and return its terminal scalar kind."""
+    components = path.split(".")
+    if len(components) < 2 or any(not SIGNAL_COMPONENT.fullmatch(item) for item in components):
+        raise WorkerError("Signal paths must use service.field[.nested] identifiers.")
+
+    fields = event_schema.Event.schema.fields
+    service = components[0]
+    if service not in fields or fields[service].proto.which() != "slot" or fields[service].proto.slot.type.which() != "struct":
+        raise WorkerError("The requested signal service is not a struct in the bundled schema.")
+    current_schema = fields[service].schema
+    for index, component in enumerate(components[1:]):
+        field = current_schema.fields.get(component)
+        if field is None or field.proto.which() != "slot":
+            raise WorkerError("The requested signal field is not present in the bundled schema.")
+        kind = field.proto.slot.type.which()
+        is_terminal = index == len(components) - 2
+        if is_terminal:
+            if kind not in {"bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64"}:
+                raise WorkerError("The selected signal must be a numeric or Boolean scalar.")
+            return service, components, kind
+        if kind != "struct":
+            raise WorkerError("Every intermediate signal field must be a struct.")
+        current_schema = field.schema
+
+
+def scalar_signal_record(path: str, components: list[str], scalar_kind: str, timestamp: int, event) -> dict[str, object]:
+    valid = bool(event.valid)
+    value: bool | int | float | None = None
+    if valid:
+        selected = event
+        for component in components:
+            selected = getattr(selected, component)
+        if scalar_kind == "bool":
+            value = bool(selected)
+        else:
+            value = int(selected) if scalar_kind.startswith(("int", "uint")) else float(selected)
+            if isinstance(value, float) and not math.isfinite(value):
+                value = None
+    return {
+        "kind": "scalarSignal",
+        "path": path,
+        "logMonoTime": timestamp,
+        "valid": valid,
+        "value": value,
+    }
 
 
 def camera_index_record(service: str, timestamp: int, event) -> dict[str, object]:
@@ -181,7 +251,66 @@ def camera_index_record(service: str, timestamp: int, event) -> dict[str, object
     }
 
 
-def summarize(stream: BinaryIO, event_schema, progress: bool, camera_index_output: Path | None = None) -> dict[str, object]:
+def gps_record(service: str, timestamp: int, event) -> dict[str, object] | None:
+    """Return a GPS row only when both event and GPS fix are marked valid."""
+    if timestamp <= 0 or not bool(event.valid):
+        return None
+
+    location = getattr(event, service)
+    if not bool(location.hasFix):
+        return None
+    latitude = float(location.latitude)
+    longitude = float(location.longitude)
+    if not (math.isfinite(latitude) and math.isfinite(longitude)):
+        return None
+    if not (-90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0):
+        return None
+
+    try:
+        source = str(location.source)
+    except (AttributeError, capnp.KjException):
+        source = "unknown"
+    def finite_or_none(value: float) -> float | None:
+        return value if math.isfinite(value) else None
+
+    numeric_fields = {
+        "altitude": finite_or_none(float(location.altitude)),
+        "speed": finite_or_none(float(location.speed)),
+        "bearingDeg": finite_or_none(float(location.bearingDeg)),
+        "horizontalAccuracy": finite_or_none(float(location.horizontalAccuracy)),
+        "verticalAccuracy": finite_or_none(float(location.verticalAccuracy)),
+        "bearingAccuracyDeg": finite_or_none(float(location.bearingAccuracyDeg)),
+        "speedAccuracy": finite_or_none(float(location.speedAccuracy)),
+    }
+    velocity_ned = [finite_or_none(float(value)) for value in location.vNED]
+    # logMonoTime is the canonical event clock. unixTimestampMillis is retained
+    # as a separate source-provided UTC-like timestamp, never synthesized.
+    return {
+        "kind": "gpsLocation",
+        "service": service,
+        "logMonoTime": timestamp,
+        "unixTimestampMillis": int(location.unixTimestampMillis),
+        "source": source,
+        "flags": int(location.flags),
+        "hasFix": True,
+        "latitude": latitude,
+        "longitude": longitude,
+        **numeric_fields,
+        "satelliteCount": int(location.satelliteCount),
+        "vNED": velocity_ned,
+    }
+
+
+def summarize(
+    stream: BinaryIO,
+    event_schema,
+    progress: bool,
+    camera_index_output: Path | None = None,
+    gps_output: Path | None = None,
+    signal_path: str | None = None,
+    signal_output: Path | None = None,
+    signal_spec=None,
+) -> dict[str, object]:
     event_count = 0
     timestamp_count = 0
     timestamp_min: int | None = None
@@ -190,7 +319,11 @@ def summarize(stream: BinaryIO, event_schema, progress: bool, camera_index_outpu
     timestamp_samples: dict[str, list[int]] = defaultdict(list)
 
     index_writer = camera_index_output.open("w", encoding="utf-8", newline="\n") if camera_index_output else None
+    gps_writer = gps_output.open("w", encoding="utf-8", newline="\n") if gps_output else None
+    signal_writer = signal_output.open("w", encoding="utf-8", newline="\n") if signal_output else None
     index_bytes = 0
+    gps_bytes = 0
+    signal_bytes = 0
     try:
         while True:
             frame = read_frame(stream, event_count)
@@ -216,6 +349,21 @@ def summarize(stream: BinaryIO, event_schema, progress: bool, camera_index_outpu
                         if index_bytes > 8 * 1024 * 1024:
                             raise WorkerError("Camera index exceeds the 8 MiB limit. Select one segment log.")
                         index_writer.write(line)
+                    if gps_writer is not None and service in GPS_SERVICES:
+                        record = gps_record(service, timestamp, event)
+                        if record is not None:
+                            line = json.dumps(record, separators=(",", ":"), sort_keys=True, allow_nan=False) + "\n"
+                            gps_bytes += len(line.encode("utf-8"))
+                            if gps_bytes > MAX_GPS_OUTPUT_BYTES:
+                                raise WorkerError("GPS export exceeds the 8 MiB limit. Select one segment log.")
+                            gps_writer.write(line)
+                    if signal_writer is not None and signal_spec is not None and service == signal_spec[0]:
+                        record = scalar_signal_record(signal_path, signal_spec[1], signal_spec[2], timestamp, event)
+                        line = json.dumps(record, separators=(",", ":"), sort_keys=True, allow_nan=False) + "\n"
+                        signal_bytes += len(line.encode("utf-8"))
+                        if signal_bytes > MAX_SIGNAL_OUTPUT_BYTES:
+                            raise WorkerError("Scalar signal export exceeds the 8 MiB limit. Select one segment log.")
+                        signal_writer.write(line)
             except WorkerError:
                 raise
             except Exception as exc:
@@ -234,6 +382,10 @@ def summarize(stream: BinaryIO, event_schema, progress: bool, camera_index_outpu
     finally:
         if index_writer is not None:
             index_writer.close()
+        if gps_writer is not None:
+            gps_writer.close()
+        if signal_writer is not None:
+            signal_writer.close()
 
     services = [
         {
@@ -258,9 +410,13 @@ def main() -> int:
     args = parse_args()
     try:
         schema = load_event_schema(schema_directory())
+        signal_spec = resolve_signal_path(schema, args.signal_path) if args.signal_path else None
         with ExitStack() as stack:
             stream = open_zstd_reader(stack, args)
-            summary = summarize(stream, schema, args.progress, args.camera_index_output)
+            summary = summarize(
+                stream, schema, args.progress, args.camera_index_output, args.gps_output,
+                args.signal_path, args.signal_output, signal_spec,
+            )
         print(json.dumps(summary, separators=(",", ":"), sort_keys=True), flush=True)
         return 0
     except (WorkerError, OSError, zstandard.ZstdError, zipfile.BadZipFile) as exc:

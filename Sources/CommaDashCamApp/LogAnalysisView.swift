@@ -14,14 +14,16 @@ struct LogAnalysisView: View {
   @State private var isLoadingCameraIndex = false
   @State private var cameraIndexTask: Task<Void, Never>?
 
-  private var sourceURL: URL {
-    if let relative = file.libraryRelativePath, let libraryRoot {
-      let managedCopy = libraryRoot.appendingPathComponent(relative)
-      if FileManager.default.isReadableFile(atPath: managedCopy.path) {
-        return managedCopy
-      }
+  private var sourceURL: URL? {
+    if let relative = file.libraryRelativePath {
+      return libraryRoot?.appendingPathComponent(relative)
     }
     return file.sourceURL
+  }
+
+  private var sourceLabel: String {
+    guard let sourceURL else { return "Library copy unavailable" }
+    return file.archiveMemberPath.map { "\(sourceURL.lastPathComponent) › \($0)" } ?? sourceURL.path
   }
 
   var body: some View {
@@ -63,7 +65,6 @@ struct LogAnalysisView: View {
     }
     .padding(24)
     .frame(minWidth: 700, minHeight: 520)
-    .navigationTitle("Log Analysis")
     .onDisappear {
       analysisTask?.cancel()
       cameraIndexTask?.cancel()
@@ -74,7 +75,7 @@ struct LogAnalysisView: View {
     VStack(alignment: .leading, spacing: 5) {
       Text(file.filename)
         .font(.title2.weight(.semibold))
-      Text(file.archiveMemberPath.map { "\(sourceURL.lastPathComponent) › \($0)" } ?? sourceURL.path)
+      Text(sourceLabel)
         .font(.caption.monospaced())
         .foregroundStyle(.secondary)
         .textSelection(.enabled)
@@ -221,6 +222,7 @@ struct LogAnalysisView: View {
       }
       do {
         let client = try LogWorkerClient()
+        guard let sourceURL else { throw CocoaError(.fileNoSuchFile) }
         summary = try await client.analyze(sourceURL: sourceURL, archiveMemberPath: file.archiveMemberPath)
       } catch is CancellationError {
         errorMessage = "Parsing was canceled. The source file was not changed."
@@ -242,6 +244,7 @@ struct LogAnalysisView: View {
       }
       do {
         let client = try LogWorkerClient()
+        guard let sourceURL else { throw CocoaError(.fileNoSuchFile) }
         cameraRecords = try await client.cameraEncodeIndex(sourceURL: sourceURL, archiveMemberPath: file.archiveMemberPath)
       } catch is CancellationError {
         cameraErrorMessage = "Camera index read was canceled. The source file was not changed."

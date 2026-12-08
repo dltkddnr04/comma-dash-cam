@@ -3,16 +3,23 @@ import AVKit
 import CommaDashCamCore
 import SwiftUI
 
-/// Playback for local files that AVFoundation can open as a media asset.
-/// This does not synchronize video to the Route timeline or decode raw HEVC elementary streams.
-struct LocalCameraPlaybackView: View {
-  let file: FileObservation
+/// Inline playback for an imported local media file. Its clock is the media
+/// asset's presentation time and is deliberately not presented as Route time.
+struct LocalRouteMediaSurface: View {
+  let file: FileObservation?
   let libraryRoot: URL?
+  let isActive: Bool
 
-  @StateObject private var playback = CameraPlaybackState()
+  @ObservedObject var playback: CameraPlaybackState
+  @State private var retryCount = 0
+
+  private struct LoadRequest: Equatable {
+    let url: URL?
+    let retry: Int
+  }
 
   private var fileURL: URL? {
-    guard file.archiveMemberPath == nil else { return nil }
+    guard let file, file.archiveMemberPath == nil else { return nil }
     if let relativePath = file.libraryRelativePath {
       guard let libraryRoot else { return nil }
       return libraryRoot.appendingPathComponent(relativePath)
@@ -20,13 +27,21 @@ struct LocalCameraPlaybackView: View {
     return file.sourceURL
   }
 
+  private var isArchiveMember: Bool { file?.archiveMemberPath != nil }
   private var isRawHEVC: Bool {
-    ["hevc", "h265"].contains(URL(fileURLWithPath: file.filename).pathExtension.lowercased())
+    guard let file else { return false }
+    return ["hevc", "h265"].contains(URL(fileURLWithPath: file.filename).pathExtension.lowercased())
   }
 
   var body: some View {
-    VStack(spacing: 16) {
-      if file.archiveMemberPath != nil {
+    Group {
+      if file == nil {
+        ContentUnavailableView(
+          "No Camera Selected",
+          systemImage: "video",
+          description: Text("Choose an imported camera file to view its media timeline.")
+        )
+      } else if isArchiveMember {
         ContentUnavailableView(
           "ZIP Playback Unavailable",
           systemImage: "archivebox",
@@ -36,45 +51,130 @@ struct LocalCameraPlaybackView: View {
         ContentUnavailableView(
           "Raw HEVC Not Supported Yet",
           systemImage: "video.slash",
-          description: Text("This elementary stream needs a Route-aware VideoToolbox decoder. No raw HEVC decoder is included in this MVP slice.")
+          description: Text("This elementary stream needs a Route-aware VideoToolbox decoder. No raw HEVC decoder is included in this playback path.")
         )
       } else if let player = playback.player {
         LocalAVPlayerView(player: player)
-          .frame(minWidth: 640, minHeight: 360)
-        Text("Route/log synchronization: unavailable · source timestamps are not mapped")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .accessibilityLabel("Route and log synchronization is unavailable. Source timestamps are not mapped.")
-        if let message = playback.statusMessage {
-          Label(message, systemImage: playback.isFailure ? "exclamationmark.triangle" : "hourglass")
-            .font(.callout)
-            .foregroundStyle(playback.isFailure ? .red : .secondary)
-            .accessibilityAddTraits(.updatesFrequently)
-        }
+          .accessibilityLabel("Camera media preview")
       } else {
-        ContentUnavailableView(
-          playback.unavailableTitle,
-          systemImage: playback.isFailure ? "exclamationmark.triangle" : "video",
-          description: Text(playback.statusMessage ?? "Only local media assets that AVFoundation reports as playable are opened.")
-        )
+        ContentUnavailableView {
+          Label(playback.unavailableTitle, systemImage: playback.isFailure ? "exclamationmark.triangle" : "video")
+        } description: {
+          Text(playback.statusMessage ?? "Checking local media…")
+        } actions: {
+          if playback.isFailure && fileURL != nil {
+            Button("Retry") { retryCount += 1 }
+          }
+        }
       }
     }
-    .padding(20)
-    .frame(minWidth: 720, minHeight: 460)
-    .navigationTitle(file.filename)
-    .task(id: fileURL) { await playback.prepare(fileURL: fileURL) }
-    .onDisappear { playback.stop() }
+    .task(id: LoadRequest(url: fileURL, retry: retryCount)) {
+      if !isArchiveMember && !isRawHEVC { await playback.prepare(fileURL: fileURL) }
+      else { playback.close() }
+    }
+    .onChange(of: isActive) { _, active in playback.setActive(active) }
+    .onAppear { playback.setActive(isActive) }
+    .onDisappear { playback.close() }
+  }
+
+}
+
+struct LocalMediaTransport: View {
+  @ObservedObject var playback: CameraPlaybackState
+  @State private var scrubValue = 0.0
+  @State private var isScrubbing = false
+
+  var body: some View {
+    if playback.player != nil {
+      controls
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .onAppear { scrubValue = playback.mediaTimeSeconds }
+        .onChange(of: playback.mediaTimeSeconds) { _, time in
+          if !isScrubbing { scrubValue = time }
+        }
+    }
+  }
+
+  private var controls: some View {
+    VStack(spacing: 5) {
+      HStack(spacing: 10) {
+        Button {
+          playback.seekMediaTime(to: max(0, playback.mediaTimeSeconds - 5))
+        } label: {
+          Image(systemName: "gobackward.5")
+        }
+        .help("Back 5 seconds")
+
+        Button {
+          playback.togglePlayback()
+        } label: {
+          Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+            .frame(width: 18)
+        }
+        .keyboardShortcut(.space, modifiers: [])
+        .help(playback.isPlaying ? "Pause media" : "Play media")
+
+        Button {
+          playback.seekMediaTime(to: min(playback.mediaDurationSeconds, playback.mediaTimeSeconds + 5))
+        } label: {
+          Image(systemName: "goforward.5")
+        }
+        .help("Forward 5 seconds")
+
+        Text("Media time")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+
+        Slider(
+          value: $scrubValue,
+          in: 0...max(playback.mediaDurationSeconds, 0.01),
+          onEditingChanged: { editing in
+            isScrubbing = editing
+            if !editing { playback.seekMediaTime(to: scrubValue) }
+          }
+        )
+        .disabled(playback.mediaDurationSeconds <= 0)
+        .accessibilityLabel("Media time")
+
+        Text("\(Self.timeString(scrubValue)) / \(Self.timeString(playback.mediaDurationSeconds))")
+          .font(.system(.caption, design: .monospaced))
+          .foregroundStyle(.secondary)
+          .monospacedDigit()
+          .frame(minWidth: 94, alignment: .trailing)
+          .accessibilityLabel("Media time \(Self.timeString(scrubValue)) of \(Self.timeString(playback.mediaDurationSeconds))")
+      }
+
+      if let message = playback.statusMessage {
+        Label(message, systemImage: playback.isFailure ? "exclamationmark.triangle" : "hourglass")
+          .font(.caption)
+          .foregroundStyle(playback.isFailure ? .red : .secondary)
+      }
+
+      Text("Media-relative time")
+        .font(.caption2)
+        .foregroundStyle(.tertiary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel("Media-relative playback time.")
+    }
+  }
+
+  private static func timeString(_ seconds: Double) -> String {
+    guard seconds.isFinite, seconds >= 0 else { return "--:--" }
+    let total = Int(seconds.rounded(.down))
+    return String(format: "%02d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
   }
 }
 
 /// AVKit's SwiftUI `VideoPlayer` has triggered a runtime metadata crash on
-/// affected macOS builds. Keep playback in the AppKit AVPlayerView instead.
+/// affected macOS builds. Keep video rendering in the AppKit AVPlayerView.
 private struct LocalAVPlayerView: NSViewRepresentable {
   let player: AVPlayer
 
   func makeNSView(context: Context) -> AVPlayerView {
     let view = AVPlayerView()
-    view.controlsStyle = .floating
+    view.controlsStyle = .none
     view.videoGravity = .resizeAspect
     view.player = player
     return view
@@ -87,33 +187,41 @@ private struct LocalAVPlayerView: NSViewRepresentable {
   }
 
   static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
-    view.player?.pause()
     view.player = nil
   }
 }
 
 @MainActor
-private final class CameraPlaybackState: ObservableObject {
+final class CameraPlaybackState: ObservableObject {
   @Published private(set) var player: AVPlayer?
   @Published private(set) var statusMessage: String?
   @Published private(set) var unavailableTitle = "Checking local media…"
   @Published private(set) var isFailure = false
+  @Published private(set) var mediaTimeSeconds = 0.0
+  @Published private(set) var mediaDurationSeconds = 0.0
+  @Published private(set) var isPlaying = false
 
   private var generation = UUID()
+  private var active = true
   private var itemStatusObservation: NSKeyValueObservation?
   private var playerStatusObservation: NSKeyValueObservation?
+  private var durationObservation: NSKeyValueObservation?
   private var notificationObservers: [NSObjectProtocol] = []
+  private var periodicTimeObserver: Any?
 
   func prepare(fileURL: URL?) async {
     let request = UUID()
     generation = request
     releasePlayer()
+    mediaTimeSeconds = 0
+    mediaDurationSeconds = 0
+    isPlaying = false
     statusMessage = "Checking local media…"
     unavailableTitle = "Preparing media…"
     isFailure = false
 
     guard let fileURL else {
-      fail("This media source cannot be opened as a local file.")
+      fail("Choose a local media file, or reconnect its storage volume.")
       return
     }
     let supportedExtensions = ["ts", "mp4", "m4v", "mov"]
@@ -140,17 +248,50 @@ private final class CameraPlaybackState: ObservableObject {
       self.player = player
       statusMessage = "Preparing decoder…"
       observe(item, player: player, request: request)
+      if !active { player.pause() }
     } catch {
       guard isCurrent(request), !Task.isCancelled else { return }
       fail("Could not prepare media: \(error.localizedDescription)")
     }
   }
 
-  func stop() {
+  func setActive(_ active: Bool) {
+    self.active = active
+    if !active {
+      player?.pause()
+      isPlaying = false
+    }
+  }
+
+  func close() {
     generation = UUID()
     releasePlayer()
-    statusMessage = nil
-    isFailure = false
+  }
+
+  func togglePlayback() {
+    guard active, let player, !isFailure else { return }
+    if player.timeControlStatus == .playing {
+      player.pause()
+    } else {
+      if mediaDurationSeconds > 0, mediaTimeSeconds >= mediaDurationSeconds {
+        seekMediaTime(to: 0)
+      }
+      player.play()
+    }
+  }
+
+  func seekMediaTime(to seconds: Double) {
+    guard let player, seconds.isFinite else { return }
+    let bounded = min(max(0, seconds), max(mediaDurationSeconds, 0))
+    let time = CMTime(seconds: bounded, preferredTimescale: 600)
+    let request = generation
+    player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+      guard finished else { return }
+      Task { @MainActor [weak self] in
+        guard let self, self.isCurrent(request) else { return }
+        self.mediaTimeSeconds = bounded
+      }
+    }
   }
 
   private func observe(_ item: AVPlayerItem, player: AVPlayer, request: UUID) {
@@ -161,17 +302,36 @@ private final class CameraPlaybackState: ObservableObject {
         self?.handleItemStatus(rawStatus, errorMessage: errorMessage, request: request)
       }
     }
-    playerStatusObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observedPlayer, _ in
-      let isPlaying = observedPlayer.timeControlStatus == .playing
-      let isWaiting = observedPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
+    playerStatusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] observedPlayer, _ in
+      let timeStatus = observedPlayer.timeControlStatus
       let waitingReason = observedPlayer.reasonForWaitingToPlay.map { String(describing: $0) }
       Task { @MainActor [weak self] in
         guard let self, self.isCurrent(request), !self.isFailure else { return }
-        if isPlaying {
+        self.isPlaying = timeStatus == .playing
+        if timeStatus == .playing {
           self.statusMessage = nil
-        } else if isWaiting {
+        } else if timeStatus == .waitingToPlayAtSpecifiedRate {
           self.statusMessage = waitingReason ?? "Waiting for media data…"
         }
+      }
+    }
+    durationObservation = item.observe(\.duration, options: [.initial, .new]) { [weak self] observedItem, _ in
+      let seconds = observedItem.duration.seconds
+      Task { @MainActor [weak self] in
+        guard let self, self.isCurrent(request), seconds.isFinite, seconds >= 0 else { return }
+        self.mediaDurationSeconds = seconds
+      }
+    }
+
+    periodicTimeObserver = player.addPeriodicTimeObserver(
+      forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
+      queue: .main
+    ) { [weak self] time in
+      let seconds = time.seconds
+      guard seconds.isFinite, seconds >= 0 else { return }
+      Task { @MainActor [weak self] in
+        guard let self, self.isCurrent(request) else { return }
+        self.mediaTimeSeconds = seconds
       }
     }
 
@@ -186,7 +346,6 @@ private final class CameraPlaybackState: ObservableObject {
         self.isFailure = false
       }
     }
-
     let failed = NotificationCenter.default.addObserver(
       forName: .AVPlayerItemFailedToPlayToEndTime,
       object: item,
@@ -211,7 +370,6 @@ private final class CameraPlaybackState: ObservableObject {
     case AVPlayerItem.Status.failed.rawValue:
       fail("Media decoder failed: \(errorMessage ?? "AVPlayerItem entered the failed state.")")
     default:
-      // The initial unknown/loading state is expected while AVPlayer prepares the decoder.
       break
     }
   }
@@ -226,9 +384,14 @@ private final class CameraPlaybackState: ObservableObject {
 
   private func releasePlayer() {
     player?.pause()
+    if let periodicTimeObserver, let player {
+      player.removeTimeObserver(periodicTimeObserver)
+    }
+    periodicTimeObserver = nil
     player = nil
     itemStatusObservation = nil
     playerStatusObservation = nil
+    durationObservation = nil
     for observer in notificationObservers {
       NotificationCenter.default.removeObserver(observer)
     }

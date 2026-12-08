@@ -9,6 +9,7 @@ private final class RouteLibraryViewModel: ObservableObject {
   @Published private(set) var warnings: [String] = []
   @Published private(set) var isReady = false
   @Published private(set) var importMode: RouteImportMode = .reference
+  @Published private(set) var activeImport: String?
 
   private var library: CanonicalRouteLibrary?
   private(set) var libraryRootURL: URL?
@@ -44,6 +45,9 @@ private final class RouteLibraryViewModel: ObservableObject {
   }
 
   func importFolder(_ url: URL) async {
+    guard activeImport == nil else { return }
+    activeImport = "Importing folder"
+    defer { activeImport = nil }
     await withSecurityScope(for: url) {
       guard let library else { return }
       do {
@@ -62,6 +66,9 @@ private final class RouteLibraryViewModel: ObservableObject {
   }
 
   func importArchive(_ url: URL) async {
+    guard activeImport == nil else { return }
+    activeImport = "Reading ZIP catalog"
+    defer { activeImport = nil }
     await withSecurityScope(for: url) {
       guard let library else { return }
       do {
@@ -88,52 +95,103 @@ private final class RouteLibraryViewModel: ObservableObject {
   }
 }
 
+private enum Workspace: String, CaseIterable, Identifiable {
+  case library = "Library"
+  case viewer = "Viewer"
+  case analysis = "Analysis"
+
+  var id: Self { self }
+}
+
 struct RouteLibraryWindow: View {
   @StateObject private var model = RouteLibraryViewModel()
   @State private var selectedRouteID: RouteID?
   @State private var showingFolderImporter = false
   @State private var showingArchiveImporter = false
-  @State private var selectedVideo: FileObservation?
-  @State private var selectedLog: FileObservation?
+  @State private var analysisSegmentID: SegmentID?
+  @State private var analysisFileID: String?
+  @State private var workspace: Workspace = .library
+  @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+  @State private var contentFocus = false
+  @State private var sidebarScope: LibraryWorkspace.CatalogScope? = .all
+  @AppStorage("library.catalog.scope") private var libraryScopeRawValue = LibraryWorkspace.CatalogScope.all.rawValue
+  @State private var coverageByRoute: [RouteID: RouteTimelineCoverage] = [:]
+  @AppStorage("workbench.inspectorVisible") private var inspectorVisible = true
+
+  private var selectedRoute: CanonicalRoute? {
+    model.routes.first { $0.id == selectedRouteID }
+  }
 
   var body: some View {
-    NavigationSplitView {
+    NavigationSplitView(columnVisibility: Binding(
+      get: { workspace == .viewer && contentFocus ? .detailOnly : columnVisibility },
+      set: { if workspace != .viewer || !contentFocus { columnVisibility = $0 } }
+    )) {
       routeSidebar
         .navigationSplitViewColumnWidth(min: 280, ideal: 330)
     } detail: {
       routeDetail
-        .sheet(item: $selectedLog) { file in
-          NavigationStack {
-            LogAnalysisView(file: file, libraryRoot: model.libraryRootURL)
-          }
+        .inspector(isPresented: Binding(
+          get: { inspectorVisible && workspace != .viewer },
+          set: { if workspace != .viewer { inspectorVisible = $0 } }
+        )) {
+          routeInspector
+            .inspectorColumnWidth(min: 220, ideal: 280, max: 450)
         }
     }
+    .navigationTitle(workspace.rawValue)
     .toolbar {
-      ToolbarItemGroup {
-        Picker(
-          "Folder import",
-          selection: Binding(get: { model.importModeKey }, set: { model.setImportMode($0) })
-        ) {
-          Text("Reference").tag("reference")
-          Text("Copy").tag("copy")
+      ToolbarItem(placement: .principal) {
+        Picker("Workspace", selection: $workspace) {
+          ForEach(Workspace.allCases) { space in Text(space.rawValue).tag(space) }
         }
         .pickerStyle(.segmented)
-        .frame(width: 170)
-        .help("Choose whether imported folder files remain external references or are copied into the library.")
-
-        Button {
-          showingFolderImporter = true
-        } label: {
-          Label("Add Folder", systemImage: "folder.badge.plus")
+      }
+      if workspace != .viewer {
+        ToolbarItem {
+          Button { inspectorVisible.toggle() } label: {
+            Label("Inspector", systemImage: "sidebar.right")
+          }
         }
-        .disabled(!model.isReady)
-
-        Button {
-          showingArchiveImporter = true
-        } label: {
-          Label("Add ZIP", systemImage: "archivebox")
+      } else {
+        ToolbarItem {
+          Button { contentFocus.toggle() } label: {
+            Label(contentFocus ? "Exit Content Focus" : "Content Focus",
+                  systemImage: contentFocus ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+          }
+          .keyboardShortcut("f", modifiers: [.command, .shift])
         }
-        .disabled(!model.isReady)
+      }
+      ToolbarItem {
+        WorkbenchJobsView(activeImport: model.activeImport)
+      }
+      if workspace == .library {
+        ToolbarItemGroup {
+          Picker(
+            "Folder import",
+            selection: Binding(get: { model.importModeKey }, set: { model.setImportMode($0) })
+          ) {
+            Text("Reference").tag("reference")
+            Text("Copy").tag("copy")
+          }
+          .pickerStyle(.segmented)
+          .frame(width: 170)
+          .help("Choose whether imported folder files remain external references or are copied into the library.")
+
+          Button {
+            showingFolderImporter = true
+          } label: {
+            Label("Add Folder", systemImage: "folder.badge.plus")
+          }
+          .disabled(!model.isReady || model.activeImport != nil)
+
+          Button {
+            showingArchiveImporter = true
+          } label: {
+            Label("Add ZIP", systemImage: "archivebox")
+          }
+          .disabled(!model.isReady || model.activeImport != nil)
+        }
       }
     }
     .fileImporter(
@@ -148,77 +206,115 @@ struct RouteLibraryWindow: View {
       allowsMultipleSelection: false,
       onCompletion: handleArchiveSelection
     )
-    .task { await model.open() }
-    .sheet(item: $selectedVideo) { file in
-      NavigationStack {
-        LocalCameraPlaybackView(file: file, libraryRoot: model.libraryRootURL)
+    .task {
+      sidebarScope = LibraryWorkspace.CatalogScope(rawValue: libraryScopeRawValue) ?? .all
+      await model.open()
+    }
+    .onChange(of: sidebarScope) { _, scope in
+      if let scope { libraryScopeRawValue = scope.rawValue }
+    }
+    .onChange(of: libraryScopeRawValue) { _, rawValue in
+      if let scope = LibraryWorkspace.CatalogScope(rawValue: rawValue), scope != sidebarScope {
+        sidebarScope = scope
       }
     }
-  }
-
-  private var routeSidebar: some View {
-    Group {
-      if !model.isReady {
-        ProgressView("Opening local library…")
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else if model.routes.isEmpty {
-        ContentUnavailableView(
-          "No Routes Yet",
-          systemImage: "externaldrive",
-          description: Text("Add a local Route folder or a ZIP archive to build your library.")
-        )
-      } else {
-        List(selection: $selectedRouteID) {
-          ForEach(model.routes) { route in
-            VStack(alignment: .leading, spacing: 4) {
-              Text(route.sourceRouteKey)
-                .font(.headline)
-                .lineLimit(1)
-              Text("\(route.segments.count) segments · \(assetCount(in: route)) files")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-              Text(route.ownership == .managedCopy ? "Library copy" : "External reference")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 3)
-            .tag(route.id)
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if workspace == .library && !model.warnings.isEmpty {
+        DisclosureGroup("Import notices (\(model.warnings.count))") {
+          ForEach(Array(model.warnings.enumerated()), id: \.offset) { notice in
+            Text(notice.element).font(.caption)
           }
         }
-        .listStyle(.sidebar)
-      }
-    }
-    .navigationTitle("Route Library")
-    .safeAreaInset(edge: .bottom) {
-      if let message = model.message {
-        Text(message)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(10)
-          .background(.bar)
+        .padding(8)
+        .background(.bar)
       }
     }
   }
 
   @ViewBuilder
-  private var routeDetail: some View {
-    if let route = model.routes.first(where: { $0.id == selectedRouteID }) {
-      RouteDetailView(
-        route: route,
-        warnings: model.warnings,
-        libraryRoot: model.libraryRootURL,
-        onPlayVideo: { selectedVideo = $0 },
-        onAnalyzeLog: { selectedLog = $0 }
-      )
-    } else if let error = model.message, !model.isReady {
-      ContentUnavailableView("Library Unavailable", systemImage: "exclamationmark.triangle", description: Text(error))
+  private var routeInspector: some View {
+    if let route = selectedRoute {
+      if workspace == .analysis,
+         let segment = route.segments.first(where: { $0.id == analysisSegmentID }),
+         let log = segment.files.first(where: { $0.id == analysisFileID }) {
+        Form {
+          LabeledContent("Route", value: route.sourceRouteKey)
+          LabeledContent("Segment", value: segment.sourceSegmentKey ?? segment.sourceDirectory)
+          LabeledContent("Log", value: log.filename)
+          LabeledContent("Size", value: ByteCountFormatter.string(fromByteCount: log.byteCount, countStyle: .file))
+          Text(log.archiveMemberPath ?? log.relativePath).textSelection(.enabled)
+        }
+        .formStyle(.grouped)
+      } else {
+        LibraryRouteInspector(route: route, onOpenRoute: openRoute, routeCoverage: selectedRouteID.flatMap { coverageByRoute[$0] })
+      }
     } else {
-      ContentUnavailableView(
-        "Select a Route",
-        systemImage: "point.3.connected.trianglepath.dotted",
-        description: Text("Route metadata and source assets will appear here.")
-      )
+      ContentUnavailableView("No Route Selected", systemImage: "sidebar.right")
+    }
+  }
+
+  private func openRoute(_ route: CanonicalRoute) {
+    selectedRouteID = route.id
+    workspace = .viewer
+  }
+
+  private var routeSidebar: some View {
+    List(selection: $sidebarScope) {
+      Section("Devices") {
+        Label("No Connected Devices", systemImage: "cable.connector.slash")
+          .foregroundStyle(.secondary)
+          .accessibilityHint("USB and network discovery are not connected in this build.")
+      }
+
+      Section("Library") {
+        Label("All Routes", systemImage: "point.3.connected.trianglepath.dotted")
+          .tag(LibraryWorkspace.CatalogScope.all)
+        Label("Recent", systemImage: "clock.arrow.circlepath")
+          .tag(LibraryWorkspace.CatalogScope.recent)
+        Label("Favorites", systemImage: "star")
+          .tag(LibraryWorkspace.CatalogScope.favorites)
+      }
+
+      Section("Collections") {
+        Label("No Collections", systemImage: "folder")
+          .foregroundStyle(.secondary)
+      }
+
+      Section("Transfers") {
+        Label("No Active Transfers", systemImage: "arrow.down.circle")
+          .foregroundStyle(.secondary)
+      }
+    }
+    .listStyle(.sidebar)
+  }
+
+  @ViewBuilder
+  private var routeDetail: some View {
+    if !model.isReady {
+      if let error = model.message {
+        ContentUnavailableView("Library Unavailable", systemImage: "exclamationmark.triangle", description: Text(error))
+      } else {
+        ProgressView("Opening local library…")
+      }
+    } else {
+      ZStack {
+        LibraryWorkspace(routes: model.routes, selectedRouteID: $selectedRouteID, onOpenRoute: openRoute, routeCoverage: selectedRouteID.flatMap { coverageByRoute[$0] })
+          .modifier(WorkspaceVisibility(isVisible: workspace == .library))
+        ViewerWorkspace(route: selectedRoute, libraryRoot: model.libraryRootURL,
+                        isActive: workspace == .viewer, isContentFocused: contentFocus,
+                        routeCoverage: selectedRouteID.flatMap { coverageByRoute[$0] })
+          .id(selectedRouteID)
+          .modifier(WorkspaceVisibility(isVisible: workspace == .viewer))
+        AnalysisWorkspace(
+          routes: model.routes,
+          libraryRoot: model.libraryRootURL,
+          selectedRouteID: $selectedRouteID,
+          selectedSegmentID: $analysisSegmentID,
+          selectedFileID: $analysisFileID,
+          onCoverageChange: { routeID, coverage in coverageByRoute[routeID] = coverage }
+        )
+        .modifier(WorkspaceVisibility(isVisible: workspace == .analysis))
+      }
     }
   }
 
@@ -247,149 +343,14 @@ struct RouteLibraryWindow: View {
   }
 }
 
-private struct RouteDetailView: View {
-  let route: CanonicalRoute
-  let warnings: [String]
-  let libraryRoot: URL?
-  let onPlayVideo: (FileObservation) -> Void
-  let onAnalyzeLog: (FileObservation) -> Void
+private struct WorkspaceVisibility: ViewModifier {
+  let isVisible: Bool
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      header
-      if !warnings.isEmpty {
-        VStack(alignment: .leading, spacing: 4) {
-          ForEach(Array(warnings.enumerated()), id: \.offset) { item in
-            Label(item.element, systemImage: "exclamationmark.triangle")
-              .font(.callout)
-          }
-        }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.yellow.opacity(0.12))
-      }
-      List {
-        ForEach(route.segments) { segment in
-          Section {
-            ForEach(segment.files) { file in
-              fileRow(file)
-            }
-          } header: {
-            HStack {
-              Text(segment.sourceSegmentKey.map { "Segment \($0)" } ?? "Unclassified files")
-              Spacer()
-              Text("\(segment.files.count) assets · recording state unknown")
-                .foregroundStyle(.secondary)
-            }
-          }
-        }
-      }
-      .listStyle(.inset)
-    }
-    .navigationTitle(route.sourceRouteKey)
-    .toolbar {
-      ToolbarItem(placement: .principal) {
-        Text(route.sourceRouteKey)
-          .font(.headline)
-      }
-    }
-  }
-
-  private var header: some View {
-    Grid(alignment: .leading, horizontalSpacing: 22, verticalSpacing: 10) {
-      GridRow {
-        metadata("Source", route.sourceRoot.path)
-        metadata("Imported", route.importedAt.formatted(date: .abbreviated, time: .shortened))
-      }
-      GridRow {
-        metadata("Ownership", route.ownership == .managedCopy ? "Library copy" : "External reference")
-        metadata("Grouping", route.groupingConfidence == .inferredFromSegmentDirectory ? "Segment folders recognized" : "Folder grouping uncertain")
-      }
-    }
-    .padding()
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(.quaternary.opacity(0.35))
-  }
-
-  private func metadata(_ label: String, _ value: String) -> some View {
-    VStack(alignment: .leading, spacing: 3) {
-      Text(label.uppercased())
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(.secondary)
-      Text(value)
-        .font(.callout)
-        .lineLimit(1)
-        .textSelection(.enabled)
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-
-  @ViewBuilder
-  private func fileRow(_ file: FileObservation) -> some View {
-    if file.kind == .rlog || file.kind == .qlog {
-      Button { onAnalyzeLog(file) } label: {
-        fileRowContent(file, actionLabel: "Analyze")
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Analyze \(file.filename)")
-      .help("Stream this local RLOG/QLOG and summarize its event types and original timestamps.")
-    } else if canPlay(file) {
-      Button { onPlayVideo(file) } label: {
-        fileRowContent(file, actionLabel: "Play")
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Play camera \(file.filename)")
-      .help("Open this local container in AVFoundation. Route/log synchronization is unavailable.")
-    } else {
-      fileRowContent(file)
-    }
-  }
-
-  private func fileRowContent(_ file: FileObservation, actionLabel: String? = nil) -> some View {
-    HStack(spacing: 12) {
-      Image(systemName: icon(for: file.kind))
-        .foregroundStyle(.secondary)
-        .frame(width: 18)
-      VStack(alignment: .leading, spacing: 3) {
-        Text(file.filename)
-          .font(.body.monospaced())
-        Text(file.archiveMemberPath ?? file.relativePath)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-      }
-      Spacer(minLength: 12)
-      Text(ByteCountFormatter.string(fromByteCount: file.byteCount, countStyle: .file))
-        .font(.caption.monospacedDigit())
-        .foregroundStyle(.secondary)
-      if let actionLabel {
-        Label(actionLabel, systemImage: actionLabel == "Analyze" ? "waveform.path.ecg" : "play.fill")
-          .foregroundStyle(.tint)
-      } else if file.archiveMemberPath != nil {
-        Label("ZIP", systemImage: "archivebox")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .help("Archive members are not extracted for playback.")
-      } else if file.kind == .roadCamera || file.kind == .wideCamera || file.kind == .driverCamera {
-        Label("Raw HEVC unavailable", systemImage: "video.slash")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-    }
-    .padding(.vertical, 2)
-  }
-
-  private func canPlay(_ file: FileObservation) -> Bool {
-    file.archiveMemberPath == nil
-      && ["ts", "mp4", "m4v", "mov"].contains(URL(fileURLWithPath: file.filename).pathExtension.lowercased())
-  }
-
-  private func icon(for kind: RouteAssetKind) -> String {
-    switch kind {
-    case .rlog, .qlog: "waveform.path"
-    case .roadCamera, .wideCamera, .driverCamera, .qcamera: "video"
-    case .metadata: "doc.text"
-    case .unknown: "doc"
-    }
+  func body(content: Content) -> some View {
+    content
+      .opacity(isVisible ? 1 : 0)
+      .allowsHitTesting(isVisible)
+      .accessibilityHidden(!isVisible)
+      .disabled(!isVisible)
   }
 }

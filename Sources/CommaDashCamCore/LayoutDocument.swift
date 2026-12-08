@@ -75,6 +75,9 @@ public struct LayoutPanel: Codable, Equatable, Sendable, Identifiable {
   public var kind: LayoutPanelKind
   public var cameraStreamID: String?
   public var text: String?
+  /// Missing flags in existing documents retain the original editable, visible behavior.
+  public var isLocked: Bool? = nil
+  public var isHidden: Bool? = nil
 
   public var panelID: LayoutPanelID { id }
 
