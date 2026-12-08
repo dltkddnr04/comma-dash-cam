@@ -1,30 +1,30 @@
-# Existing Route 31/32 validation evidence
+# 기존 Route 31/32 검증 근거
 
-This note records prior user-owned analysis evidence discovered in a Codex work directory (2026-12-07). The source archive, raw route data, extracted CSVs, plots and analysis code remain outside this repository and were not copied or modified. They can be used locally as fixtures/reference material without being shipped in the app or committed.
+이 문서는 2026-12-07 Codex 작업 디렉터리에서 발견한 기존 사용자 소유 분석 근거를 기록합니다. 원본 아카이브, 원시 Route 데이터, 추출 CSV, 그래프 및 분석 코드는 저장소 외부에 그대로 있으며 복사하거나 수정하지 않았습니다. 앱에 포함하거나 커밋하지 않고 로컬 픽스처 및 참조 자료로 사용할 수 있습니다.
 
-## Proven on existing Route data
+## 기존 Route 데이터에서 입증한 사항
 
-- Two full `.rlog.zst` ZIP members were streamed directly from the user’s archive. The pipeline used 1 MiB Zstandard input chunks, parsed Cap’n Proto message framing without fully extracting/decompressing the route, and loaded the bundled ZoomPilot cereal schemas pinned to commit `62258a0d7ca1cbcf2267013bf2f77319fddb3ba0`.
-- The Route 31 stream parsed 5,140,305 events and the Route 32 stream 8,766,389; both counts match their source manifests. The source manifest separately records a 144-byte damaged tail on a Route 31 segment and two missing Route 32 segments. The parser did not fill these gaps.
-- Extraction preserved `Event.logMonoTime`, original service values, sensor-native timestamp, source enum, union variant and raw vector components. Sensor timestamp units were left unspecified where the schema did not prove them. No interpolation or resampling was applied during extraction.
-- The analysis selected and decoded schema-backed CarControl, CarOutput, CarState, ControlsState, CarParams, lateral torque parameters, accelerometer and gyroscope events. A separate inventory scanned both RX `can` and TX `sendcan`.
-- CAN frames were associated with pinned Hyundai CAN-FD and common DBC definitions. The existing analysis has a custom DBC parser/bit decoder for Intel and Motorola signals, signed fields, scaling and offsets. Its authors explicitly treated decoded signal values as a DBC interpretation, not independently verified physical truth.
-- Numerical analysis used NumPy/SciPy. Existing outputs cover contiguous-run splitting around timestamp jumps, duplicate timestamp policies, nearest-timestamp pairing with recorded skew limits and no implicit interpolation, Welch PSD/H1 FRF/coherence, model fitting and cross-validation.
+- 사용자의 아카이브에서 두 개의 전체 `.rlog.zst` ZIP 항목을 직접 스트리밍했습니다. 파이프라인은 1 MiB 단위의 Zstandard 입력을 사용하고 Route 전체를 추출·압축 해제하지 않은 채 Cap’n Proto 메시지 프레이밍을 파싱했습니다. 커밋 `62258a0d7ca1cbcf2267013bf2f77319fddb3ba0`에 고정한 ZoomPilot cereal 스키마를 불러왔습니다.
+- Route 31 스트림은 이벤트 5,140,305개, Route 32 스트림은 8,766,389개를 파싱했으며 둘 다 원본 매니페스트와 일치합니다. 원본 매니페스트에는 Route 31 세그먼트의 손상된 144바이트 꼬리 부분과 Route 32의 누락된 세그먼트 2개가 별도로 기록되어 있습니다. 파서는 이 공백을 채우지 않았습니다.
+- 추출 과정에서 `Event.logMonoTime`, 원본 서비스 값, 센서 고유 타임스탬프, 출처 열거형, 유니언 변형 및 원시 벡터 구성요소를 보존했습니다. 스키마로 입증하지 못한 센서 타임스탬프의 단위는 미지정으로 남겼습니다. 추출 중 보간이나 리샘플링을 적용하지 않았습니다.
+- 분석은 스키마 기반 CarControl, CarOutput, CarState, ControlsState, CarParams, 횡방향 토크 파라미터, 가속도계 및 자이로스코프 이벤트를 선택·디코딩했습니다. 별도의 인벤토리는 수신(RX) `can`과 송신(TX) `sendcan`을 모두 검사했습니다.
+- CAN 프레임은 버전을 고정한 Hyundai CAN-FD 및 공통 DBC 정의와 연결했습니다. 기존 분석에는 Intel 및 Motorola 신호, 부호 있는 필드, 스케일링 및 오프셋을 위한 사용자 정의 DBC 파서·비트 디코더가 있습니다. 작성자는 디코딩된 신호 값을 독립적으로 검증된 물리적 진실이 아닌 DBC 해석으로 명시했습니다.
+- 수치 분석에는 NumPy/SciPy를 사용했습니다. 기존 출력에는 타임스탬프 점프 기준의 연속 구간 분리, 중복 타임스탬프 정책, 기록된 시간차 한도 및 암묵적 보간 없는 최근접 타임스탬프 연결, Welch PSD/H1 FRF/코히어런스, 모델 적합 및 교차 검증이 포함됩니다.
 
-## What this evidence changes
+## 이 근거가 변경하는 사항
 
-Local Route import, compressed RLOG reading, schema-backed message extraction, timestamp-aware joins and numerical analysis are **not blocked by comma device access**. They are established product-core inputs and should drive a local-first vertical slice now.
+로컬 Route 가져오기, 압축 RLOG 읽기, 스키마 기반 메시지 추출, 타임스탬프를 고려한 결합 및 수치 분석은 **comma 기기 접근에 의존하지 않습니다.** 이미 확보한 제품 핵심 입력이며 로컬 우선 수직 구현의 기반으로 사용해야 합니다.
 
-The evidence does **not** validate a general product parser for arbitrary forks, full DBC behavior, camera decode, video-to-log synchronization, VideoToolbox hardware use, app packaging, runtime memory under GUI playback, or shipping Python dependencies. The earlier M0 recommendation that effectively made C++ Cap’n Proto a settled dependency is withdrawn. Existing `pycapnp`, `zstandard`, NumPy and SciPy results are a strong reference implementation and golden-output source, not yet a product-runtime decision.
+이 근거는 임의 포크용 범용 제품 파서, 전체 DBC 동작, 카메라 디코딩, 영상·로그 동기화, VideoToolbox 하드웨어 사용, 앱 패키징, GUI 재생 중 런타임 메모리 또는 Python 의존성 배포를 검증하지 않습니다. C++ Cap’n Proto를 사실상 확정된 의존성으로 취급한 초기 M0 권고는 철회합니다. 기존 `pycapnp`, `zstandard`, NumPy 및 SciPy 결과는 강력한 참조 구현과 기준 출력(golden output)의 출처이며, 아직 제품 런타임 결정은 아닙니다.
 
-## Current local app and media checks (2026-12-08)
+## 현재 로컬 앱 및 미디어 검사 (2026-12-08)
 
-- The packaged arm64 worker decoded one real external-SSD `.rlog.zst` directly: 111,434 events, 111,434 `Event.logMonoTime` timestamps, and 52 service categories. The source remained read-only.
-- The native AVFoundation reader decoded 60 frames from a real `qcamera.ts` into pixel buffers. Hardware decoder use and playback controls remain unverified.
-- The Swift packet matcher paired all 1,200 original 90 kHz video packet presentation timestamps from one SSD Segment with 1,200 distinct `qNarrowRoadEncodeIdx` frame IDs using logged EOF timestamps and a one-tick tolerance. The packet timestamps came from ffprobe. On the same sample, AVAssetReader emitted 1,202 compressed samples and normalized the first presentation timestamp to zero. The packet correspondence therefore requires a separate mapping to the player timebase before synchronized playback can be enabled.
-- The app catalog displays the SSD data as two recognized Routes and their Segment/file inventories. Raw `fcamera.hevc`, `ecamera.hevc`, and `dcamera.hevc` elementary streams are still not decoded by the app.
-- The `.app` bundle passed strict code-signature verification and the drag-install DMG checksum verified. This is a local ad-hoc signature, not a notarized distribution build.
+- 패키징한 arm64 워커가 실제 외장 SSD의 `.rlog.zst` 하나를 직접 디코딩했습니다. 이벤트 111,434개, `Event.logMonoTime` 타임스탬프 111,434개, 서비스 종류 52개를 확인했습니다. 원본은 읽기 전용으로 유지했습니다.
+- 네이티브 AVFoundation 리더로 실제 `qcamera.ts`에서 60프레임을 픽셀 버퍼로 디코딩했습니다. 하드웨어 디코더 사용 및 재생 제어는 미검증 상태입니다.
+- Swift 패킷 매처는 SSD의 단일 Segment에서 원본 90 kHz 영상 패킷의 표시 타임스탬프 1,200개 모두를 로그의 EOF 타임스탬프와 1틱 허용 오차를 사용해 서로 다른 `qNarrowRoadEncodeIdx` 프레임 ID 1,200개와 연결했습니다. 패킷 타임스탬프는 ffprobe에서 가져왔습니다. 동일 샘플에서 AVAssetReader는 압축 샘플 1,202개를 출력하고 첫 표시 타임스탬프를 0으로 정규화했습니다. 따라서 동기화 재생을 활성화하기 전에 패킷 대응 관계를 플레이어 시간축으로 매핑하는 별도 작업이 필요합니다.
+- 앱 카탈로그는 SSD 자료를 인식한 Route 2개와 Segment·파일 인벤토리로 표시합니다. 원시 `fcamera.hevc`, `ecamera.hevc`, `dcamera.hevc` 기본 스트림은 아직 앱에서 디코딩하지 않습니다.
+- `.app` 번들은 엄격한 코드 서명 검증을 통과했고 드래그 설치용 DMG의 체크섬도 검증했습니다. 이는 로컬 임시 서명이며 공증된 배포 빌드가 아닙니다.
 
-## Local evidence sources
+## 로컬 근거 출처
 
-In the existing Codex analysis output: `outputs/REPORT.md`, `outputs/extract_rlog.py`, `outputs/extraction_manifest.json`, `work/extraction_notes.md`, `outputs/comprehensive_diagnostics/requirements.txt`, `outputs/comprehensive_diagnostics/code/can_inventory.py`, and `outputs/modeling.py`. These paths are relative to that local analysis work directory, not to this repository. The exact original archive remains in the user’s Downloads folder; do not add it, derived private data, or vehicle-identifying route identifiers to this repository.
+기존 Codex 분석 출력: `outputs/REPORT.md`, `outputs/extract_rlog.py`, `outputs/extraction_manifest.json`, `work/extraction_notes.md`, `outputs/comprehensive_diagnostics/requirements.txt`, `outputs/comprehensive_diagnostics/code/can_inventory.py`, `outputs/modeling.py`. 이 경로는 이 저장소가 아닌 해당 로컬 분석 작업 디렉터리에 대한 상대 경로입니다. 정확한 원본 아카이브는 사용자의 다운로드 폴더에 남아 있습니다. 원본, 파생 비공개 데이터 또는 차량을 식별할 수 있는 Route 식별자를 저장소에 추가하지 마세요.
