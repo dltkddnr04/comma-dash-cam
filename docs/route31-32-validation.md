@@ -20,7 +20,8 @@ The evidence does **not** validate a general product parser for arbitrary forks,
 ## Current local app and media checks (2026-12-08)
 
 - The packaged arm64 worker decoded one real external-SSD `.rlog.zst` directly: 111,434 events, 111,434 `Event.logMonoTime` timestamps, and 52 service categories. The source remained read-only.
-- The native AVFoundation reader reported the real `qcamera.ts` as playable with one video track and decoded 60 frames to pixel buffers. This confirms the container and hardware/framework decode path, but does not verify the SwiftUI `VideoPlayer` controls or synchronization with RLOG.
+- The native AVFoundation reader decoded 60 frames from a real `qcamera.ts` into pixel buffers. Hardware decoder use and playback controls remain unverified.
+- The Swift packet matcher paired all 1,200 original 90 kHz video packet presentation timestamps from one SSD Segment with 1,200 distinct `qNarrowRoadEncodeIdx` frame IDs using logged EOF timestamps and a one-tick tolerance. The packet timestamps came from ffprobe. On the same sample, AVAssetReader emitted 1,202 compressed samples and normalized the first presentation timestamp to zero. The packet correspondence therefore requires a separate mapping to the player timebase before synchronized playback can be enabled.
 - The app catalog displays the SSD data as two recognized Routes and their Segment/file inventories. Raw `fcamera.hevc`, `ecamera.hevc`, and `dcamera.hevc` elementary streams are still not decoded by the app.
 - The `.app` bundle passed strict code-signature verification and the drag-install DMG checksum verified. This is a local ad-hoc signature, not a notarized distribution build.
 

@@ -13,6 +13,18 @@ public struct LogTimestampRange: Codable, Sendable {
   public let max: Int64?
 }
 
+public struct CameraEncodeIndexRecord: Decodable, Sendable {
+  public let service: String
+  public let logMonoTime: UInt64
+  public let frameId: UInt32
+  public let encodeId: UInt32
+  public let segmentNum: Int32
+  public let segmentId: UInt32
+  public let segmentIdEncode: UInt32?
+  public let timestampSof: UInt64?
+  public let timestampEof: UInt64?
+}
+
 public struct LogAnalysisSummary: Codable, Sendable {
   public let schemaCommit: String
   public let clockField: String
@@ -76,11 +88,30 @@ public struct LogWorkerClient: Sendable {
   }
 
   public func analyze(sourceURL: URL, archiveMemberPath: String? = nil) async throws -> LogAnalysisSummary {
+    let data = try await read(sourceURL: sourceURL, archiveMemberPath: archiveMemberPath, cameraIndex: false)
+    do {
+      return try JSONDecoder().decode(LogAnalysisSummary.self, from: data)
+    } catch {
+      throw LogWorkerError.invalidSummary(error.localizedDescription)
+    }
+  }
+
+  public func cameraEncodeIndex(sourceURL: URL, archiveMemberPath: String? = nil) async throws -> [CameraEncodeIndexRecord] {
+    let data = try await read(sourceURL: sourceURL, archiveMemberPath: archiveMemberPath, cameraIndex: true)
+    let decoder = JSONDecoder()
+    do {
+      return try data.split(separator: 0x0A).map { try decoder.decode(CameraEncodeIndexRecord.self, from: Data($0)) }
+    } catch {
+      throw LogWorkerError.invalidSummary(error.localizedDescription)
+    }
+  }
+
+  private func read(sourceURL: URL, archiveMemberPath: String?, cameraIndex: Bool) async throws -> Data {
     let workerURL = self.workerURL
     let control = LogWorkerProcessControl()
     return try await withTaskCancellationHandler {
       try await Task.detached(priority: .userInitiated) {
-        try Self.run(workerURL: workerURL, sourceURL: sourceURL, archiveMemberPath: archiveMemberPath, control: control)
+        try Self.run(workerURL: workerURL, sourceURL: sourceURL, archiveMemberPath: archiveMemberPath, cameraIndex: cameraIndex, control: control)
       }.value
     } onCancel: {
       control.cancel()
@@ -91,8 +122,9 @@ public struct LogWorkerClient: Sendable {
     workerURL: URL,
     sourceURL: URL,
     archiveMemberPath: String?,
+    cameraIndex: Bool,
     control: LogWorkerProcessControl
-  ) throws -> LogAnalysisSummary {
+  ) throws -> Data {
     let source = sourceURL.standardizedFileURL
     guard FileManager.default.isReadableFile(atPath: source.path) else {
       throw LogWorkerError.invalidInput(source)
@@ -105,6 +137,7 @@ public struct LogWorkerClient: Sendable {
     defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
     let stdoutURL = temporaryDirectory.appendingPathComponent("summary.json")
     let stderrURL = temporaryDirectory.appendingPathComponent("diagnostic.txt")
+    let cameraIndexURL = temporaryDirectory.appendingPathComponent("camera-index.ndjson")
     guard FileManager.default.createFile(atPath: stdoutURL.path, contents: nil),
           FileManager.default.createFile(atPath: stderrURL.path, contents: nil) else {
       throw LogWorkerError.launchFailed("Could not create temporary output files.")
@@ -124,6 +157,7 @@ public struct LogWorkerClient: Sendable {
     } else {
       process.arguments = ["--input", source.path]
     }
+    if cameraIndex { process.arguments?.append(contentsOf: ["--camera-index-output", cameraIndexURL.path]) }
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = output
     process.standardError = diagnostic
@@ -151,10 +185,6 @@ public struct LogWorkerClient: Sendable {
 
     try output.synchronize()
     try diagnostic.synchronize()
-    let outputAttributes = try FileManager.default.attributesOfItem(atPath: stdoutURL.path)
-    let outputByteCount = (outputAttributes[.size] as? NSNumber)?.uint64Value ?? 0
-    guard outputByteCount <= 1_048_576 else { throw LogWorkerError.outputTooLarge(outputByteCount) }
-    let outputData = try Data(contentsOf: stdoutURL)
     let diagnosticAttributes = try FileManager.default.attributesOfItem(atPath: stderrURL.path)
     let diagnosticByteCount = (diagnosticAttributes[.size] as? NSNumber)?.uint64Value ?? 0
     let diagnosticReader = try FileHandle(forReadingFrom: stderrURL)
@@ -167,11 +197,12 @@ public struct LogWorkerClient: Sendable {
     guard process.terminationReason == .exit, process.terminationStatus == 0 else {
       throw LogWorkerError.workerFailed(status: process.terminationStatus, detail: detail)
     }
-    do {
-      return try JSONDecoder().decode(LogAnalysisSummary.self, from: outputData)
-    } catch {
-      throw LogWorkerError.invalidSummary(error.localizedDescription)
-    }
+    let resultURL = cameraIndex ? cameraIndexURL : stdoutURL
+    let outputAttributes = try FileManager.default.attributesOfItem(atPath: resultURL.path)
+    let outputByteCount = (outputAttributes[.size] as? NSNumber)?.uint64Value ?? 0
+    let outputLimit: UInt64 = cameraIndex ? 8 * 1_048_576 : 1_048_576
+    guard outputByteCount <= outputLimit else { throw LogWorkerError.outputTooLarge(outputByteCount) }
+    return try Data(contentsOf: resultURL)
   }
 }
 

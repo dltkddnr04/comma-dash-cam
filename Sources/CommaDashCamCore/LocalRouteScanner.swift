@@ -81,7 +81,7 @@ public struct LocalRouteScanner {
     }
 
     guard !observations.isEmpty else { throw RouteLibraryError.noRecognizedFiles(root) }
-    let groups = group(observations, rootName: root.lastPathComponent)
+    let groups = group(observations, rootName: root.lastPathComponent, recognizeRootSegment: true)
     var warnings: [String] = []
     if skippedLinks.isEmpty == false {
       warnings.append("Skipped \(skippedLinks.count) symbolic link(s); the scanner does not follow links outside the selected tree.")
@@ -101,9 +101,20 @@ public struct LocalRouteScanner {
     return String(url.path.dropFirst(rootPath.count))
   }
 
-  func group(_ files: [FileObservation], rootName: String) -> [ScannedRoute] {
+  func group(_ files: [FileObservation], rootName: String, recognizeRootSegment: Bool = false) -> [ScannedRoute] {
     var routeBuckets: [String: (RouteGroupingConfidence, [String: [FileObservation]])] = [:]
+    var segmentDirectories: [String: [String: String]] = [:]
+    let rootOrdinal = recognizeRootSegment ? segmentOrdinal(rootName) : nil
     for file in files {
+      if let rootOrdinal {
+        let routeKey = routeName(fromSegmentDirectory: rootName)
+        let segmentKey = String(rootOrdinal)
+        var route = routeBuckets[routeKey] ?? (.inferredFromSegmentDirectory, [:])
+        route.1[segmentKey, default: []].append(file)
+        routeBuckets[routeKey] = route
+        segmentDirectories[routeKey, default: [:]][segmentKey] = ""
+        continue
+      }
       let components = file.relativePath.split(separator: "/").map(String.init)
       let directoryComponents = Array(components.dropLast())
       if let recognized = directoryComponents.enumerated().first(where: { segmentOrdinal($0.element) != nil }) {
@@ -117,8 +128,7 @@ public struct LocalRouteScanner {
         var route = routeBuckets[routeKey] ?? (.inferredFromSegmentDirectory, [:])
         route.1[segmentKey, default: []].append(file)
         routeBuckets[routeKey] = route
-        // Preserve the actual source segment directory through an auxiliary key below.
-        _ = segmentPath
+        segmentDirectories[routeKey, default: [:]][segmentKey] = segmentPath
       } else {
         let routeKey = rootName
         var route = routeBuckets[routeKey] ?? (.unclassifiedFolder, [:])
@@ -131,8 +141,9 @@ public struct LocalRouteScanner {
       guard let (confidence, segmentBuckets) = routeBuckets[routeKey] else { return nil }
       let segments = segmentBuckets.keys.sorted(by: segmentSort).map { key in
         let entries = segmentBuckets[key] ?? []
-        let relativeDirs = Set(entries.map { parentPath($0.relativePath) })
-        let dir = relativeDirs.sorted().first ?? ""
+        let dir = segmentDirectories[routeKey]?[key] ?? entries
+          .map { $0.relativePath.split(separator: "/").dropLast().joined(separator: "/") }
+          .min() ?? ""
         let sourceKey = key == "__unclassified__" ? nil : key
         return ScannedSegment(sourceSegmentKey: sourceKey, sourceDirectory: dir, files: entries.sorted { $0.relativePath < $1.relativePath })
       }
@@ -149,11 +160,6 @@ public struct LocalRouteScanner {
   private func routeName(fromSegmentDirectory component: String) -> String {
     guard let range = component.range(of: "--([0-9]+)$", options: .regularExpression) else { return component }
     return String(component[..<range.lowerBound])
-  }
-
-  private func parentPath(_ path: String) -> String {
-    let parts = path.split(separator: "/")
-    return parts.dropLast().joined(separator: "/")
   }
 
   private func segmentSort(_ lhs: String, _ rhs: String) -> Bool {

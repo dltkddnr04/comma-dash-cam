@@ -37,6 +37,11 @@ def parse_args() -> argparse.Namespace:
     source.add_argument("--archive", type=Path, help="local ZIP containing a zstd log member")
     parser.add_argument("--member", help="exact ZIP member path; required with --archive")
     parser.add_argument("--progress", action="store_true", help="write real event counts to stderr")
+    parser.add_argument(
+        "--camera-index-output",
+        type=Path,
+        help="write camera EncodeIndex records as NDJSON to this path while preserving the summary on stdout",
+    )
     args = parser.parse_args()
     if args.archive is not None and not args.member:
         parser.error("--member is required with --archive")
@@ -142,7 +147,41 @@ def load_event_schema(schema_dir: Path):
         raise WorkerError("The bundled Cereal schema could not be loaded.") from exc
 
 
-def summarize(stream: BinaryIO, event_schema, progress: bool) -> dict[str, object]:
+CAMERA_INDEX_SERVICES = {
+    "narrowRoadEncodeIdx",
+    "cabinEncodeIdx",
+    "wideRoadEncodeIdx",
+    "qNarrowRoadEncodeIdx",
+    "livestreamNarrowRoadEncodeIdx",
+    "livestreamWideRoadEncodeIdx",
+    "livestreamCabinEncodeIdx",
+}
+
+
+def camera_index_record(service: str, timestamp: int, event) -> dict[str, object]:
+    index = getattr(event, service)
+    try:
+        index_type = str(index.type)
+    except (AttributeError, capnp.KjException):
+        index_type = "unknown"
+    return {
+        "kind": "cameraEncodeIndex",
+        "service": service,
+        "logMonoTime": timestamp,
+        "frameId": int(index.frameId),
+        "encodeId": int(index.encodeId),
+        "segmentNum": int(index.segmentNum),
+        "segmentId": int(index.segmentId),
+        "segmentIdEncode": int(index.segmentIdEncode),
+        "timestampSof": int(index.timestampSof),
+        "timestampEof": int(index.timestampEof),
+        "flags": int(index.flags),
+        "length": int(index.len),
+        "type": index_type,
+    }
+
+
+def summarize(stream: BinaryIO, event_schema, progress: bool, camera_index_output: Path | None = None) -> dict[str, object]:
     event_count = 0
     timestamp_count = 0
     timestamp_min: int | None = None
@@ -150,36 +189,51 @@ def summarize(stream: BinaryIO, event_schema, progress: bool) -> dict[str, objec
     service_counts: dict[str, int] = defaultdict(int)
     timestamp_samples: dict[str, list[int]] = defaultdict(list)
 
-    while True:
-        frame = read_frame(stream, event_count)
-        if frame is None:
-            break
+    index_writer = camera_index_output.open("w", encoding="utf-8", newline="\n") if camera_index_output else None
+    index_bytes = 0
+    try:
+        while True:
+            frame = read_frame(stream, event_count)
+            if frame is None:
+                break
 
-        try:
-            with event_schema.Event.from_bytes(frame) as event:
-                timestamp = int(event.logMonoTime)
-                try:
-                    service = str(event.which())
-                    if service.startswith("customReserved"):
-                        # These wire slots are reserved in official openpilot schemas;
-                        # a fork may assign their meanings differently.
+            try:
+                with event_schema.Event.from_bytes(frame) as event:
+                    timestamp = int(event.logMonoTime)
+                    try:
+                        service = str(event.which())
+                        if service.startswith("customReserved"):
+                            # These wire slots are reserved in official openpilot schemas;
+                            # a fork may assign their meanings differently.
+                            service = "unknown"
+                    except capnp.KjException:
+                        # Keep event/timestamp accounting when a later fork adds a union tag.
                         service = "unknown"
-                except capnp.KjException:
-                    # Keep event/timestamp accounting when a later fork adds a union tag.
-                    service = "unknown"
-        except Exception as exc:
-            raise WorkerError(f"Cap'n Proto event {event_count} could not be decoded.") from exc
+                    if index_writer is not None and service in CAMERA_INDEX_SERVICES:
+                        record = camera_index_record(service, timestamp, event)
+                        line = json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n"
+                        index_bytes += len(line.encode("utf-8"))
+                        if index_bytes > 8 * 1024 * 1024:
+                            raise WorkerError("Camera index exceeds the 8 MiB limit. Select one segment log.")
+                        index_writer.write(line)
+            except WorkerError:
+                raise
+            except Exception as exc:
+                raise WorkerError(f"Cap'n Proto event {event_count} could not be decoded.") from exc
 
-        event_count += 1
-        timestamp_count += 1
-        service_counts[service] += 1
-        if len(timestamp_samples[service]) < SAMPLE_LIMIT:
-            timestamp_samples[service].append(timestamp)
-        timestamp_min = timestamp if timestamp_min is None else min(timestamp_min, timestamp)
-        timestamp_max = timestamp if timestamp_max is None else max(timestamp_max, timestamp)
+            event_count += 1
+            timestamp_count += 1
+            service_counts[service] += 1
+            if len(timestamp_samples[service]) < SAMPLE_LIMIT:
+                timestamp_samples[service].append(timestamp)
+            timestamp_min = timestamp if timestamp_min is None else min(timestamp_min, timestamp)
+            timestamp_max = timestamp if timestamp_max is None else max(timestamp_max, timestamp)
 
-        if progress and event_count % PROGRESS_INTERVAL == 0:
-            print(f"parsed {event_count} events", file=sys.stderr, flush=True)
+            if progress and event_count % PROGRESS_INTERVAL == 0:
+                print(f"parsed {event_count} events", file=sys.stderr, flush=True)
+    finally:
+        if index_writer is not None:
+            index_writer.close()
 
     services = [
         {
@@ -206,7 +260,7 @@ def main() -> int:
         schema = load_event_schema(schema_directory())
         with ExitStack() as stack:
             stream = open_zstd_reader(stack, args)
-            summary = summarize(stream, schema, args.progress)
+            summary = summarize(stream, schema, args.progress, args.camera_index_output)
         print(json.dumps(summary, separators=(",", ":"), sort_keys=True), flush=True)
         return 0
     except (WorkerError, OSError, zstandard.ZstdError, zipfile.BadZipFile) as exc:

@@ -9,10 +9,17 @@ struct LogAnalysisView: View {
   @State private var errorMessage: String?
   @State private var isRunning = false
   @State private var analysisTask: Task<Void, Never>?
+  @State private var cameraRecords: [CameraEncodeIndexRecord]?
+  @State private var cameraErrorMessage: String?
+  @State private var isLoadingCameraIndex = false
+  @State private var cameraIndexTask: Task<Void, Never>?
 
   private var sourceURL: URL {
     if let relative = file.libraryRelativePath, let libraryRoot {
-      return libraryRoot.appendingPathComponent(relative)
+      let managedCopy = libraryRoot.appendingPathComponent(relative)
+      if FileManager.default.isReadableFile(atPath: managedCopy.path) {
+        return managedCopy
+      }
     }
     return file.sourceURL
   }
@@ -57,7 +64,10 @@ struct LogAnalysisView: View {
     .padding(24)
     .frame(minWidth: 700, minHeight: 520)
     .navigationTitle("Log Analysis")
-    .onDisappear { analysisTask?.cancel() }
+    .onDisappear {
+      analysisTask?.cancel()
+      cameraIndexTask?.cancel()
+    }
   }
 
   private var sourceHeader: some View {
@@ -114,7 +124,81 @@ struct LogAnalysisView: View {
       Text("Counts and timestamps describe the decoded source stream. This does not establish camera synchronization or validate camera playback.")
         .font(.caption)
         .foregroundStyle(.secondary)
+      Divider()
+      cameraIndexInspector
     }
+  }
+
+  @ViewBuilder
+  private var cameraIndexInspector: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text("Camera Encode Log Records")
+        .font(.headline)
+      Text("These are camera encode-index records found in the selected log. They are not decoded video frames, and do not by themselves prove synchronization or playback support.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+
+      if isLoadingCameraIndex {
+        ProgressView("Reading camera encode-index log records…")
+        Button("Cancel Camera Index Read", role: .destructive) {
+          cameraIndexTask?.cancel()
+        }
+      } else if let cameraErrorMessage {
+        Text(cameraErrorMessage)
+          .font(.callout)
+          .foregroundStyle(.red)
+        Button("Retry Camera Index Read", action: beginCameraIndexRead)
+      } else if let cameraRecords {
+        cameraIndexResults(cameraRecords)
+      } else {
+        Button("Inspect Camera Encode-Index Records", action: beginCameraIndexRead)
+          .buttonStyle(.bordered)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func cameraIndexResults(_ records: [CameraEncodeIndexRecord]) -> some View {
+    if records.isEmpty {
+      ContentUnavailableView(
+        "No Camera Encode-Index Records",
+        systemImage: "video.slash",
+        description: Text("The selected log contains no camera encode-index records recognized by the bundled schema.")
+      )
+      .frame(height: 130)
+    } else {
+      let visibleRecords = Array(records.prefix(250))
+      let logTimes = records.map(\.logMonoTime)
+      let sofTimes = records.compactMap(\.timestampSof)
+      let eofTimes = records.compactMap(\.timestampEof)
+      LabeledContent("Log records", value: "\(records.count.formatted()) · showing first \(visibleRecords.count.formatted())")
+      LabeledContent("Raw logMonoTime range", value: rawRange(logTimes))
+        .font(.caption.monospacedDigit())
+      if !sofTimes.isEmpty {
+        LabeledContent("Raw timestampSof range", value: rawRange(sofTimes))
+          .font(.caption.monospacedDigit())
+      }
+      if !eofTimes.isEmpty {
+        LabeledContent("Raw timestampEof range", value: rawRange(eofTimes))
+          .font(.caption.monospacedDigit())
+      }
+      List(Array(visibleRecords.enumerated()), id: \.offset) { entry in
+        let record = entry.element
+        VStack(alignment: .leading, spacing: 3) {
+          Text(record.service)
+          Text("Frame \(record.frameId) · Encode \(record.encodeId) · Segment \(record.segmentNum) · Sample \(record.segmentId)")
+          Text("logMonoTime \(record.logMonoTime)")
+        }
+        .monospacedDigit()
+      }
+      .frame(minHeight: 160, idealHeight: 260, maxHeight: 340)
+      .textSelection(.enabled)
+    }
+  }
+
+  private func rawRange(_ values: [UInt64]) -> String {
+    guard let low = values.min(), let high = values.max() else { return "Unavailable" }
+    return "\(low) – \(high)"
   }
 
   private func metric(_ label: String, _ value: String) -> some View {
@@ -142,6 +226,27 @@ struct LogAnalysisView: View {
         errorMessage = "Parsing was canceled. The source file was not changed."
       } catch {
         errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  private func beginCameraIndexRead() {
+    guard !isLoadingCameraIndex else { return }
+    cameraRecords = nil
+    cameraErrorMessage = nil
+    isLoadingCameraIndex = true
+    cameraIndexTask = Task {
+      defer {
+        isLoadingCameraIndex = false
+        cameraIndexTask = nil
+      }
+      do {
+        let client = try LogWorkerClient()
+        cameraRecords = try await client.cameraEncodeIndex(sourceURL: sourceURL, archiveMemberPath: file.archiveMemberPath)
+      } catch is CancellationError {
+        cameraErrorMessage = "Camera index read was canceled. The source file was not changed."
+      } catch {
+        cameraErrorMessage = error.localizedDescription
       }
     }
   }
