@@ -1,8 +1,8 @@
-# Comma Dash Cam
+# naru studio
 
 Native macOS workstation for collecting, managing, analyzing and visualizing comma device driving data, with deterministic export of user-composed video canvases.
 
-The existing canonical repository is [`dltkddnr04/comma-dash-cam`](https://github.com/dltkddnr04/comma-dash-cam). Product-core implementation starts from a native Swift package and local Route Library; parser runtime and camera/timeline work proceed on separate tracks.
+The existing canonical repository is [`narupilot/studio`](https://github.com/narupilot/studio). Product-core implementation starts from a native Swift package and local Route Library; parser runtime and camera/timeline work proceed on separate tracks.
 
 ## Architecture and implementation status
 
@@ -12,8 +12,9 @@ The current installable slice provides local folder/ZIP inventory, a persistent 
 
 ## Product name
 
-- Canonical name: `comma-dash-cam`
-- macOS display name: `Comma Dash Cam`
+- Product name: `naru studio`
+- Canonical repository name: `studio`
+- Existing macOS display name: `Comma Dash Cam` (application branding migration pending)
 
 ## Product boundaries
 
