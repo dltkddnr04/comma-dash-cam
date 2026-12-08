@@ -48,7 +48,7 @@ Transfer Manager는 공통 task ledger를 사용한다. 파일별 remote identit
 
 ## 검증 관문
 
-제품 M1 착수 전 다음을 실기기에서 충족해야 한다.
+전송 adapter의 실기기 지원 완료를 표시하기 전 다음을 실제 comma four에서 충족해야 한다. 이 관문은 로컬 Library/Parser/UI 구현의 선행 조건이 아니다.
 
 - ALT 포트가 어떤 USB interface/device mode를 실제로 제시하는지 문서화한다.
 - 연결/분리와 복수 대상 구분, 기기 모델/권한/authentication 안내가 확인된다.

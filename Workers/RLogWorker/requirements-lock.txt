@@ -1,0 +1,11 @@
+altgraph==0.17.5
+Jinja2==3.1.6
+macholib==1.16.4
+MarkupSafe==3.0.4
+packaging==26.4
+pip==26.2.2
+pycapnp==2.1.0
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+setuptools==84.2.1
+zstandard==0.26.0

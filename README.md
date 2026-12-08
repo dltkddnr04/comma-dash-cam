@@ -2,11 +2,13 @@
 
 Native macOS workstation for collecting, managing, analyzing and visualizing comma device driving data, with deterministic export of user-composed video canvases.
 
-The existing canonical repository is [`dltkddnr04/comma-dash-cam`](https://github.com/dltkddnr04/comma-dash-cam). Product development begins with M0 research and architecture validation; no product UI or backend implementation is claimed yet.
+The existing canonical repository is [`dltkddnr04/comma-dash-cam`](https://github.com/dltkddnr04/comma-dash-cam). Product-core implementation starts from a native Swift package and local Route Library; parser runtime and camera/timeline work proceed on separate tracks.
 
-## M0 status
+## Architecture and implementation status
 
-The M0 investigation and design documents are in [docs/m0](docs/m0/README.md). The repository was empty when inspected. Prior-art review and initial architecture are documented. Physical comma four ALT USB connection, transfer benchmarking and real-route log/video timestamp validation remain open because no comma device or route data was available in the Mac session.
+The initial M0 research and current dependency decisions are in [docs/m0](docs/m0/README.md). Route 31/32 evidence from an existing local Codex work directory is summarized in [Route 31/32 validation](docs/route31-32-validation.md). The first Swift core slice now catalogs local folder and ZIP inputs, persists a Canonical Route Library, and defines a shared Route timeline/playhead contract. Product core work proceeds from local Route input while device acquisition remains an independent track in the [parallel development plan](docs/development-plan.md). Physical comma four ALT USB protocol and throughput remain unverified. Existing Route analysis does not validate camera decode or video-to-log sync.
+
+The current installable slice provides local folder/ZIP inventory, a persistent Route catalog, bundled streaming RLOG/QLOG event summaries, and AVFoundation playback for supported local container files. It does not yet implement generic signal browsing, CAN/DBC decoding in the app, Route-synchronized telemetry playback, editable layouts, or video export. See [installation and current scope](docs/installing.md) for exact limits and build instructions.
 
 ## Product name
 

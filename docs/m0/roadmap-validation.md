@@ -1,20 +1,22 @@
 # 단계별 로드맵과 검증 계획
 
-MVP는 M0–M5 범위다. 하드웨어와 실데이터를 확인하지 않은 경로는 완료로 선언하지 않는다. 완료는 기능 구현과 아래 검증 근거를 함께 요구한다.
+기존 순차 M0→M5는 더 이상 구현 gate로 사용하지 않는다. 로컬 Route 31/32 데이터와 기존 분석 근거를 사용해 제품 core를 시작하고, USB/네트워크 전송은 독립 트랙으로 진행한다. 실제 검증하지 않은 전송 또는 video↔log sync를 완료로 선언하지 않는다. 트랙과 의존성은 [병렬 개발 계획](../development-plan.md)을 따른다.
 
 ## 단계와 Exit criteria
 
-| 단계 | 범위 | 통과 기준 |
+| 트랙 | 범위 | 통과 기준 |
 |---|---|---|
-| M0 조사·아키텍처 검증 | 기존 프로젝트/스키마/포맷 조사, ALT USB 실험, 기술 stack/Timestamp/renderer spike | 선행 프로젝트 적합성 판정 및 이 문서 세트; comma four 실제 USB protocol/throughput 분해 bench; RLOG/video fixture 최소 parser/decoder 및 sync mapping 불확실성 기록; ADR 승인된 선택 |
-| M1 기기 수집 | device discovery/profile, route/segment/file browse, USB/network transfer manager | comma four 읽기 전용 연결; multiple device/permission UI; file inventory; large/small transfer 성능 기준; integrity, pause/cancel/reconnect/resume/retry/duplicate, in-progress segment 처리 증명 |
-| M2 라이브러리/로그 | managed/reference import, manifest/catalog, Cap'n Proto browser, CAN/DBC, index/cache | 로컬 및 외장 SSD/ZIP import; 100GB-class fixture를 전체 메모리 적재 없이 인덱싱; schema/unknown field/error handling; 누락/손상 표시; 인덱스 재생성 가능 |
-| M3 timeline/playback | clocks, mapping, multi-camera decode, shared playhead, seeks and segments | 실 Route 3카메라 또는 보유 스트림 동시 재생; AV HW decode 실제 활성 측정; 시간 매핑 잔차/불확실성 공개; segment boundary/gaps/seek 검증 |
-| M4 layout/visualization | portable canvas layout, panel editing, graphs/numeric/status/map/text, preset, undo/redo | window-independent layout serialization; arbitrary schema numeric field; extrema-safe visible LOD vs raw query 분리; preset update/import/export; usability/performance evidence |
-| M5 video export | shared scene renderer, offline frame scheduling, hardware encode, queue/cancel/inspect | route와 선택 구간 export; target resolution/aspect/FPS/codec; audio/privacy controls; missing-source policy; frame count/PTS/drops; preview-render match; long export memory plateau |
-| M6 advanced analysis | FFT, PSD, coherence, transfer, hysteresis, formulas, filters | irregular/missing/duplicate policies가 연산별 명시; fixture known-answer accuracy; full parameter lineage/export |
-| M7 route comparison | multi-route alignment/filters/experiment cohorts | absolute/relative/marker/GPS align provenance; identical params across routes; repeat-run consistency |
-| M8 hardening/release | performance, accessibility, recovery, package, signing/notarization/docs/regression | supported macOS/Apple Silicon matrix; crash recovery; VoiceOver/keyboard; signed notarized artifact; user docs; release regression and real hardware report |
+| P — Canonical Route Library | local folder/ZIP reference or copy import, source manifests, route/segment catalog | Existing Route archive/folder imports without changing source; files are paged/streamed; damaged/missing source evidence remains visible; library reopens after app restart |
+| L — Log & CAN | streaming RLOG/QLOG, schema browser, CAN/sendcan, DBC and index | Parsed event counts and selected values/timestamps match existing local Route evidence; manifest gaps/corruption remain explicit; DBC parity cases recorded |
+| V — Camera | local stream inspection, multi-camera decode, seeking and audio | Real route video samples decode; timestamp/keyframe evidence recorded; actual VideoToolbox hardware use measured; no mandatory source re-encode to play |
+| T — Canonical Timeline | log/sensor/camera clock domains, mappings, playhead and segment seams | Original timestamps preserved; mapping residual/uncertainty and gaps visible; all panels share one playhead; video/log accuracy claimed only with real frame evidence |
+| U — Native Workbench UI | SwiftUI shell, route browser, stock UI reconstruction, inspectors and scrubber | Local Route selection resolves to parsed data and actual playback/query state; no mock completion states |
+| A — Analysis & Visualization | arbitrary field plotting, calculations, LOD and derived-operation provenance | Existing NumPy/SciPy outputs reproduce within declared tolerances; duplicate/gap/missing policies explicit; display LOD never replaces analysis samples |
+| E — Layout & Offline Export | portable canvas, free panel editor, shared scene rendering and encoder | Actual media/log data produces deterministic offline frames; target dimensions/FPS/frame count; preview/export share scene semantics; no screen recording |
+| X — Device Acquisition (independent) | USB/network discovery, read-only session, route browse/download and recovery | Only measured comma four results count; existing Route data does not prove ADB/SSH/ALT throughput/resume or Jetlink coexistence |
+| R — Hardening & Release | memory/performance, recovery, accessibility, signing/notarization and docs | supported macOS/Apple Silicon; app bundles runtime without user setup; local-core evidence; separate hardware transport evidence for claims |
+
+M6 advanced analysis and M7 route comparison are capabilities within A and T, not gates blocking local collection/playback. P/L/U begin in parallel, with V and X investigating independent technical uncertainties.
 
 ## 검증 피라미드
 

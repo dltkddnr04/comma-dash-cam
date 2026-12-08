@@ -19,25 +19,25 @@
 - **상태:** 실기기 검증 보류
 - **결정:** ADB pull/sync, ADB-forwarded SSH, USB network SSH를 후보로 둔다. 아무 프로토콜도 가정하거나 강제하지 않는다.
 - **근거:** 현재 Mac에서 comma device/ADB binary가 관찰되지 않았다. 포트 대역폭만으로 파일 처리량을 추정할 수 없다.
-- **결과:** M1은 [검증 관문](transport.md#검증-관문) 통과 후 착수한다.
+- **결과:** 원격 취득은 프로토콜과 성능을 검증한 뒤 별도 트랙으로 구현한다. 이 검증은 로컬 파일 import, library, parsing, timeline 및 playback 작업의 선행 조건이 아니다.
 
 ## ADR-0004: transport와 상위 transfer/library 모델 분리
 
 - **상태:** 채택
-- **결정:** 서로 다른 transport adapter가 동일 read-only `DeviceTransport`와 task ledger를 사용한다.
+- **결정:** USB와 네트워크 수집 경로는 구현 시 동일한 상위 read-only 취득 계약과 작업 상태 모델에 연결한다. 검증 전부터 구체 transport adapter나 범용 계층을 만들지 않는다.
 - **이유:** 네트워크/USB에 따라 library와 resume/integrity code가 중복되는 것을 방지.
 - **결과:** 실제로 보장하지 않는 resume/hash capability는 capability flag와 UI 안내에 반영.
 
 ## ADR-0005: 하나의 canonical playhead와 원본 clock 보존
 
 - **상태:** 채택
-- **결정:** route-relative playhead 하나를 PlaybackSession이 관리한다. 각 message/frame clock은 원본 영역에 보존하고 evidence가 있는 매핑으로 해석.
+- **결정:** route-relative playhead 하나를 `PlaybackCursor`가 관리한다. 각 message/frame clock은 원본 영역에 보존하고 evidence가 있는 매핑으로 해석.
 - **이유:** panel drift 방지, synchronization uncertainty를 정직하게 보이기 위함.
 - **결과:** route/segment clock discontinuity 및 unsynchronized state를 first-class model로 표현.
 
 ## ADR-0006: preview와 export는 공통 장면 의미론 공유
 
-- **상태:** 채택 (렌더 API 구현은 M3–M5에서 spike 필요)
+- **상태:** 채택 (렌더 API 및 offline encoder 구현은 후속 E 트랙)
 - **결정:** 같은 LayoutDocument와 common scene renderer를 preview/export가 사용한다. live screen capture는 사용하지 않는다.
 - **이유:** WYSIWYG 불변조건과 frame determinism.
 - **결과:** renderer가 UI window 크기/상태에 의존하면 안 된다; video frame의 target timestamp를 명시적으로 공급.
@@ -61,9 +61,9 @@
 | 기기의 route directory layout/filename/active segment semantics가 포크별로 어떻게 다른가? | 공식 docs는 일반 위치를 설명하지만 요구사항은 포크 이질성을 전제 | 실제 device tree/listing 및 openpilot/ZoomPilot source revisions |
 | 비디오 frame ID/acquisition time/encoder index와 cereal message 사이의 실제 대응은? | 문서만으로 동기 정확도 불충분 | 해당 버전의 camera pipeline/metadata source 조사 + real segment frame/log sample 비교 |
 | AVFoundation/VideoToolbox가 실제 raw `.hevc` streams와 comma metadata를 어떻게 seek/decode하는가? | API 후보; 실데이터 미검증 | native decode spike와 HW decoder/PTS/seek instrumentation |
-| 보유 Mac/외장 SSD에 이용 가능한 실데이터가 있는가? | 이번 디렉터리 외 장소 조사하지 않음 | 사용 가능한 fixture 위치를 read-only로 조회할 수 있을 때 테스트. 사용자 파일을 검색·수정하지 않음 |
+| 보유 Mac/외장 SSD에 이용 가능한 실데이터가 있는가? | 기존 Codex 분석 작업공간에서 Route 31/32 ZIP 및 파생 분석을 확인함; 현재 저장소에는 원본 복사본을 두지 않음 | 기존 분석을 parser/analysis 기준으로 활용. 카메라 자료와 playback/sync 검증 자료가 있는지는 별도로 확인 |
 | `homeconnect`의 현재 license는 무엇인가? | 본 문서 작성 시 repository license endpoint 확인 부족 | M2 dependency/reference 재사용 검토가 생기면 SPDX/license API에서 재확인. 현재 source reuse 계획 없음 |
 
-## M0의 남은 조건
+## 미검증 항목과 진행 영향
 
-문서 설계는 이 저장소가 비어 있던 상태에 맞춰 최초 작성되었다. 다만 사용자가 M0에서 최우선으로 지정한 ALT USB 실기기 검증, 실데이터 parsing/video/sync spike는 이번 환경에서 실행할 수 없었다. 다음 M0 작업은 comma four 연결을 제공받은 같은 Mac에서 read-only 측정을 반복하는 것이다. 그 자료 없이 USB 방식, throughput, video-log sync accuracy, overall M0 completion을 단정하지 않는다.
+현재 Mac에서 comma four USB 열거 및 ADB 사용 가능 상태를 관찰하지 못했고, 로컬 개발 디렉터리에도 실데이터 fixture가 확인되지 않았다. 따라서 ALT USB 프로토콜/처리량과 실데이터 기준 parsing·video·sync 결과는 미검증 상태다. 해당 증거가 생기면 원격 수집 기술 결정을 갱신한다. 이 공백은 로컬 route catalog, 파일 import 및 core parser/timeline 작업을 중단시키지 않으며, 실제 자료가 없을 때는 공개/합성 fixture 결과를 실기기 검증과 구분해 기록한다.
